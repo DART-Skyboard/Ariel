@@ -103,8 +103,6 @@
       <button type="button" class="run" id="run">Reflex the prompt</button>
       <button type="button" class="ghost" id="reset">Reset</button>
     </div>
-    <div class="row"><span>Open the shells</span><b id="x-v">0.15</b></div>
-    <input id="explode" type="range" min="0" max="1" step="0.01" value="0.15" />
     <h2>This beat</h2>
     <div id="stage"><div class="who">Idle</div><p>The board is dark. Submit a prompt and the cryptology shells take it in tool order.</p></div>
     <h2>Shell 64 return</h2>
@@ -132,7 +130,7 @@
   </div>
 </aside>
 <div id="view"></div>
-<div id="legend"><b>Cryptology outside. Library at the center of the return.</b><br />Gold foundation, blue reflex, violet performance. The lit block is the order that is running.</div>
+<div id="legend"><b>The chip stays put. The current moves.</b><br />A part that is executing keeps its own color. Neon fog lights the contour around it.</div>
 <button type="button" id="eye" title="Hide panels" aria-pressed="false">◉</button>
 <script type="importmap">
 {
@@ -243,7 +241,7 @@ key.position.set(3, 5, 4);
 scene.add(key);
 scene.add(new THREE.AmbientLight("#6a4a88", 0.35));
 
-const state = { explode: 0.15, nodes: [], hot: new Set(), tint: new THREE.Color("#ffffff"), playing: false };
+const state = { nodes: [], hot: new Set(), playing: false };
 let model = null;
 let playTimer = 0;
 let stepIndex = -1;
@@ -280,6 +278,10 @@ function collect(root) {
       const cloned = src.map((mat) => {
         const c = mat.clone();
         c.emissive = c.emissive ? c.emissive.clone() : new THREE.Color(0);
+        if (c.emissiveMap) {
+          c.emissive.set(1, 1, 1);
+          c.emissiveIntensity = Math.max(c.emissiveIntensity || 0, 3.5);
+        }
         c.userData.baseE = c.emissive.clone();
         c.userData.baseI = c.emissiveIntensity || 0;
         return c;
@@ -309,10 +311,74 @@ function collect(root) {
     row.button = b;
     tree.appendChild(b);
   });
+  rows.forEach(addHalo);
+  const board = rows.find((r) => r.name === "Ariel NPU Motherboard");
+  if (board) addDolphin(board);
 }
 
 function meshesOf(row) {
   return row ? row.meshes : [];
+}
+
+function addHalo(row) {
+  row.halos = [];
+  if (!row.meshes.length) return;
+  row.obj.updateWorldMatrix(true, true);
+  const box = new THREE.Box3();
+  row.meshes.forEach((m) => box.expandByObject(m));
+  if (box.isEmpty()) return;
+  const inv = new THREE.Matrix4().copy(row.obj.matrixWorld).invert();
+  box.applyMatrix4(inv);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  const shells = [
+    { pad: [0.18, 2.2, 0.18], color: 0xe7fbff, opacity: 1, depthTest: true },
+    { pad: [0.55, 4.5, 0.55], color: 0x3aa0ff, opacity: 0.55, depthTest: false },
+  ];
+  shells.forEach((spec, i) => {
+    const geo = new THREE.BoxGeometry(
+      Math.max(size.x * (1 + spec.pad[0]), 0.002),
+      Math.max(size.y * (1 + spec.pad[1]), 0.002),
+      Math.max(size.z * (1 + spec.pad[2]), 0.002)
+    );
+    const mat = new THREE.MeshBasicMaterial({
+      color: spec.color,
+      transparent: true,
+      opacity: spec.opacity,
+      side: THREE.BackSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      depthTest: spec.depthTest,
+      toneMapped: false,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.copy(center);
+    mesh.visible = false;
+    mesh.renderOrder = 4 - i;
+    mesh.userData.baseOpacity = spec.opacity;
+    row.obj.add(mesh);
+    row.halos.push(mesh);
+  });
+}
+
+function addDolphin(row) {
+  const tex = new THREE.TextureLoader().load("/ariel-dolphin.png?v=dolphin2");
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex,
+    color: new THREE.Color(1.15, 0.85, 1.6),
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+    side: THREE.DoubleSide,
+  });
+  const plane = new THREE.Mesh(new THREE.PlaneGeometry(0.152, 0.036), mat);
+  plane.rotation.x = -Math.PI / 2;
+  plane.position.set(0.058, 0.016, 0.070);
+  plane.renderOrder = 6;
+  plane.name = "Foundation dolphin";
+  row.obj.add(plane);
 }
 
 function focusRow(i) {
@@ -341,8 +407,6 @@ function showBeat(step, frp) {
   stage.innerHTML = '<div class="who"></div><p></p>';
   stage.querySelector(".who").textContent = who;
   stage.querySelector("p").textContent = step.text + extra;
-  if (frp) state.tint.set(frp.tint);
-  else state.tint.set("#f4f7ff");
   const rows = findRows(step.test, step.many);
   state.hot = new Set(rows.flatMap(meshesOf));
   state.nodes.forEach((r) => r.button.classList.toggle("on", rows.includes(r)));
@@ -391,9 +455,6 @@ function reset() {
   state.playing = false;
   stepIndex = -1;
   state.hot = new Set();
-  state.explode = 0.15;
-  document.getElementById("explode").value = "0.15";
-  document.getElementById("x-v").textContent = "0.15";
   document.getElementById("prompt").value = "Is the power off?";
   document.getElementById("stage").innerHTML = '<div class="who">Idle</div><p>The board is dark. Submit a prompt and the cryptology shells take it in tool order.</p>';
   document.getElementById("result").textContent = "Waiting on a prompt.";
@@ -401,7 +462,7 @@ function reset() {
   controls.target.set(0, 0, 0);
 }
 
-new GLTFLoader().load("/ariel-npu.glb", (gltf) => {
+new GLTFLoader().load("/ariel-npu.glb?v=dolphin2", (gltf) => {
   model = gltf.scene;
   scene.add(model);
   collect(model);
@@ -412,10 +473,6 @@ document.getElementById("run").addEventListener("click", run);
 document.getElementById("reset").addEventListener("click", reset);
 document.getElementById("prompt").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) run();
-});
-document.getElementById("explode").addEventListener("input", (e) => {
-  state.explode = Number(e.target.value);
-  document.getElementById("x-v").textContent = state.explode.toFixed(2);
 });
 document.getElementById("tab-i").addEventListener("click", () => {
   document.getElementById("pane-i").hidden = false;
@@ -467,21 +524,12 @@ function frame() {
       }
     }
   }
+  const pulse = 0.72 + Math.sin(performance.now() * 0.008) * 0.28;
   state.nodes.forEach((row) => {
-    const shell = row.depth > 0 && row.depth < 8 && /Cryptology|Furrow|Storage/.test(row.name);
-    const z = shell ? state.explode * row.depth * 0.035 : 0;
-    row.obj.position.z = (row.obj.userData.base ? row.obj.userData.base.z : row.obj.position.z) + z;
-  });
-  const pulse = 0.55 + Math.sin(performance.now() * 0.006) * 0.25;
-  state.nodes.forEach((row) => {
-    row.meshes.forEach((mesh) => {
-      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      const on = state.hot.has(mesh);
-      mats.forEach((mat) => {
-        if (!mat.emissive) return;
-        mat.emissive.copy(on ? state.tint : mat.userData.baseE);
-        mat.emissiveIntensity = on ? 0.55 + pulse : mat.userData.baseI;
-      });
+    const on = row.meshes.some((m) => state.hot.has(m));
+    (row.halos || []).forEach((halo) => {
+      halo.visible = on;
+      if (on) halo.material.opacity = halo.userData.baseOpacity * pulse;
     });
   });
   controls.update();
