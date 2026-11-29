@@ -309,6 +309,7 @@ function collect(root) {
         c.emissive = c.emissive ? c.emissive.clone() : new THREE.Color(0);
         c.userData.baseE = c.emissive.clone();
         c.userData.baseI = c.emissiveIntensity || 0;
+        if (m.geometry?.getAttribute("position")?.count > 100000) showPaintLayer(c);
         return c;
       });
       m.material = Array.isArray(m.material) ? cloned : cloned[0];
@@ -395,6 +396,25 @@ function focusRow(i) {
   if (!box.isEmpty()) controls.target.copy(box.getCenter(new THREE.Vector3()));
 }
 
+function showPaintLayer(mat) {
+  // Nomad stored the dolphin as vertex color on the high-res board.
+  // Metalness hides that albedo, so the stroke is lifted back on as a layer.
+  mat.metalness = 0.72;
+  mat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <emissivemap_fragment>",
+      `#include <emissivemap_fragment>
+       {
+         vec3 board = vec3(0.11377, 0.0, 0.53725);
+         float w = smoothstep(0.02, 0.08, distance(vColor.rgb, board));
+         diffuseColor.rgb = mix(board, vColor.rgb, w);
+         totalEmissiveRadiance += vColor.rgb * w * 6.0;
+       }`
+    );
+  };
+  mat.customProgramCacheKey = () => "mobo-paint-layer";
+}
+
 function plain(n) {
   return n.replace(/_/g, " ").replace(/\s+/g, " ").trim();
 }
@@ -465,7 +485,7 @@ function reset() {
   controls.target.set(0, 0, 0);
 }
 
-new GLTFLoader().load("/ariel-npu.glb?v=meshdolphin2", (gltf) => {
+new GLTFLoader().load("/ariel-npu.glb?v=userboard1", (gltf) => {
   model = gltf.scene;
   scene.add(model);
   collect(model);
