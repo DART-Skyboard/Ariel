@@ -297,6 +297,7 @@
     state.evt.name = "bolide-front";
     state.annulus = makeAnnulus(Geo, Attr);
     state.shard = makeShard(Geo, Attr);
+    state.spike = makeSpike(Geo, Attr);
     state.built = true;
     state.n = 0;
     state.kindN = new Uint32Array(8);
@@ -354,6 +355,20 @@
     const geo = new Geo();
     geo.setAttribute("position", new Attr(new Float32Array(pos), 3));
     geo.computeVertexNormals();
+    return geo;
+  }
+
+  function makeSpike(Geo, Attr) {
+    const pos = new Float32Array([
+      0, 0.1, 0,
+      1, 0.008, 0.004,
+      1, -0.008, -0.004,
+      0, -0.1, 0,
+    ]);
+    const idx = new Uint16Array([0, 1, 2, 0, 2, 3]);
+    const geo = new Geo();
+    geo.setAttribute("position", new Attr(pos, 3));
+    geo.setIndex(new Attr(idx, 1));
     return geo;
   }
 
@@ -603,6 +618,133 @@
     mesh.matrixWorldNeedsUpdate = true;
   }
 
+  function writeBeam(m, o, lat, lon, bearing, tilt, length, alt) {
+    const east = [-Math.sin(lon), 0, -Math.cos(lon)];
+    const north = [-Math.sin(lat) * Math.cos(lon), Math.cos(lat), Math.sin(lat) * Math.sin(lon)];
+    const up = [Math.cos(lat) * Math.cos(lon), Math.sin(lat), -Math.cos(lat) * Math.sin(lon)];
+    const tx = east[0] * Math.sin(bearing) + north[0] * Math.cos(bearing);
+    const ty = east[1] * Math.sin(bearing) + north[1] * Math.cos(bearing);
+    const tz = east[2] * Math.sin(bearing) + north[2] * Math.cos(bearing);
+    const lean = Math.max(0, Math.min(1, tilt));
+    let dx = tx * (1 - lean) + up[0] * lean;
+    let dy = ty * (1 - lean) + up[1] * lean;
+    let dz = tz * (1 - lean) + up[2] * lean;
+    const dl = Math.hypot(dx, dy, dz) || 1;
+    dx /= dl;
+    dy /= dl;
+    dz /= dl;
+    let sx = dy * up[2] - dz * up[1];
+    let sy = dz * up[0] - dx * up[2];
+    let sz = dx * up[1] - dy * up[0];
+    let sl = Math.hypot(sx, sy, sz);
+    if (sl < 1e-4) {
+      sx = dy * east[2] - dz * east[1];
+      sy = dz * east[0] - dx * east[2];
+      sz = dx * east[1] - dy * east[0];
+      sl = Math.hypot(sx, sy, sz) || 1;
+    }
+    sx /= sl;
+    sy /= sl;
+    sz /= sl;
+    const width = Math.max(2.4, length * 0.16);
+    m[o] = dx * length;
+    m[o + 1] = dy * length;
+    m[o + 2] = dz * length;
+    m[o + 3] = 0;
+    m[o + 4] = sx * width;
+    m[o + 5] = sy * width;
+    m[o + 6] = sz * width;
+    m[o + 7] = 0;
+    m[o + 8] = up[0] * width * 0.28;
+    m[o + 9] = up[1] * width * 0.28;
+    m[o + 10] = up[2] * width * 0.28;
+    m[o + 11] = 0;
+    const p = ll(lat, lon, alt);
+    m[o + 12] = p[0];
+    m[o + 13] = p[1];
+    m[o + 14] = p[2];
+    m[o + 15] = 1;
+  }
+
+  function glowMat(world, hex, intensity) {
+    const mat = world.inst.material.clone();
+    mat.map = null;
+    if (mat.emissiveMap) mat.emissiveMap = null;
+    if (mat.normalMap) mat.normalMap = null;
+    if (mat.roughnessMap) mat.roughnessMap = null;
+    if (mat.metalnessMap) mat.metalnessMap = null;
+    mat.color && mat.color.setHex && mat.color.setHex(hex);
+    mat.emissive && mat.emissive.setHex && mat.emissive.setHex(hex);
+    if ("emissiveIntensity" in mat) mat.emissiveIntensity = intensity;
+    mat.transparent = true;
+    mat.opacity = 0.92;
+    mat.depthWrite = false;
+    mat.side = 2;
+    mat.blending = 2;
+    if ("roughness" in mat) mat.roughness = 1;
+    if ("metalness" in mat) mat.metalness = 0;
+    return mat;
+  }
+
+  function crownReach(hit) {
+    const e = Math.max(0.05, hit.energy);
+    const full = Math.min(R * 0.5, Math.max(hit.crater * 6, Math.pow(e, 0.33) * 26));
+    const grow = Math.min(1, (hit.shock || 6) / Math.max(70, full * 0.32));
+    return Math.max(hit.crater * 1.2, full * (0.16 + 0.84 * grow));
+  }
+
+  function spawnCrown(world, hit) {
+    if (!world.inst || !state.spike) return;
+    let n = hit.energy > 8000 ? 72 : hit.energy > 30 ? 56 : 36;
+    n = Math.max(28, Math.round(n / Math.sqrt(Math.max(1, state.impacts.length))));
+    const mesh = new world.inst.constructor(state.spike, glowMat(world, 0xfff1cc, 3.3), n);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 4;
+    world.earth.add(mesh);
+    const meta = [];
+    for (let i = 0; i < n; i++) {
+      const crack = i % 9 === 0;
+      meta.push({
+        bear: (i / n) * Math.PI * 2 + ((i * 5) % 7) * 0.008,
+        tilt: crack ? 0.05 : 0.2 + ((i * 17) % 10) / 12,
+        lenK: crack ? 0.14 + (i % 3) * 0.03 : 0.3 + ((i * 13) % 11) / 12,
+      });
+    }
+    hit.crown = mesh;
+    hit.spikeMeta = meta;
+    const flash = new world.globe.constructor(world.inst.geometry, glowMat(world, 0xfff7e8, 5));
+    flash.frustumCulled = false;
+    flash.renderOrder = 5;
+    world.earth.add(flash);
+    hit.flash = flash;
+  }
+
+  function stepCrown(hit) {
+    if (!hit.crown && !hit.flash) return;
+    const reach = crownReach(hit);
+    const fade = Math.max(0, 1.2 / (1 + (hit.shock || 1) / Math.max(480, reach)));
+    const root = dest(hit.lat, hit.lon, hit.aim || 0, Math.min(hit.crater * 0.45, 80));
+    if (hit.crown && hit.spikeMeta) {
+      const arr = hit.crown.instanceMatrix.array;
+      const meta = hit.spikeMeta;
+      for (let i = 0; i < meta.length; i++) {
+        const s = meta[i];
+        writeBeam(arr, i * 16, hit.lat, hit.lon, s.bear, s.tilt, Math.max(5, reach * s.lenK), (hit.base || 6) + 3);
+      }
+      hit.crown.instanceMatrix.needsUpdate = true;
+      hit.crown.material.opacity = Math.min(0.96, fade);
+      hit.crown.visible = fade > 0.045;
+    }
+    if (hit.flash) {
+      const rad = Math.max(10, Math.min(320, hit.crater * 2.4 + Math.pow(Math.max(0.05, hit.energy), 0.28) * 7));
+      hit.flash.scale.setScalar(rad * (0.55 + 0.45 * Math.min(1, (hit.shock || 6) / 180)));
+      const p = ll(root.lat, root.lon, (hit.base || 8) + rad * 0.12);
+      hit.flash.position.set(p[0], p[1], p[2]);
+      hit.flash.material.opacity = Math.min(0.9, fade * 1.25);
+      hit.flash.visible = fade > 0.05;
+    }
+  }
+
   function makeRing(world) {
     const mat = world.inst.material.clone();
     mat.map = null;
@@ -657,7 +799,8 @@
     const b = budget();
     const scale = Math.min(1, 0.4 + Math.log10(energy + 1) / 8) / Math.sqrt(state.impacts.length);
     spawnBurst(3, h, Math.max(80, Math.round(b.shock * scale)), true);
-    spawnBurst(7, h, Math.max(40, Math.round(b.rays * scale)), true);
+    spawnCrown(world, state.impacts[h]);
+    stepCrown(state.impacts[h]);
     if (ground) {
       spawnBurst(2, h, Math.max(60, Math.round(b.crest * Math.min(1, 0.5 + scale))), true);
       spawnBurst(6, h, Math.max(40, Math.round(b.dust * scale)), false);
@@ -687,11 +830,11 @@
   }
 
   function spawnChunks(world, hit, frag) {
-    if (!world.inst || !state.shard || state.chunks.length > 64) return;
+    if (!world.inst || !state.shard || state.chunks.length > 96) return;
     if (hit.energy < 1 && hit.crater < 2) return;
     const energy = hit.energy;
-    const n = Math.min(22, Math.max(4, Math.round(2 + Math.log10(energy + 1) * 2.6)));
-    const room = 64 - state.chunks.length;
+    const n = Math.min(28, Math.max(4, Math.round(3 + Math.log10(energy + 1) * 3.2)));
+    const room = 96 - state.chunks.length;
     const count = Math.min(n, room);
     const speed0 = frag.impactVel ? Math.hypot(frag.impactVel.x, frag.impactVel.y, frag.impactVel.z) : 12;
     const ip = frag.impactPos;
@@ -708,7 +851,7 @@
       aim = [aim[0] / al, aim[1] / al, aim[2] / al];
     }
     const bias = Math.min(0.55, 0.08 + Math.log10(energy + 1) / 12);
-    const slab = Math.min(180, Math.max(8, hit.crater * 1.15 + Math.pow(energy, 0.18)));
+    const slab = Math.min(520, Math.max(8, hit.crater * 1.35 + Math.pow(energy, 0.22) * 4));
     for (let k = 0; k < count; k++) {
       const molten = k < count * 0.34;
       const mat = rockMaterial(world.inst.material, molten);
@@ -804,10 +947,29 @@
 
   function clearRings() {
     for (const hit of state.impacts) {
-      if (!hit.ring) continue;
-      hit.ring.removeFromParent();
-      hit.ring.material && hit.ring.material.dispose && hit.ring.material.dispose();
-      hit.ring = null;
+      if (hit.ring) {
+        hit.ring.removeFromParent();
+        hit.ring.material && hit.ring.material.dispose && hit.ring.material.dispose();
+        hit.ring = null;
+      }
+      if (hit.crown) {
+        hit.crown.removeFromParent();
+        hit.crown.material && hit.crown.material.dispose && hit.crown.material.dispose();
+        hit.crown = null;
+        hit.spikeMeta = null;
+      }
+      if (hit.spikes) {
+        for (const s of hit.spikes) {
+          s.mesh.removeFromParent();
+          s.mesh.material && s.mesh.material.dispose && s.mesh.material.dispose();
+        }
+        hit.spikes = null;
+      }
+      if (hit.flash) {
+        hit.flash.removeFromParent();
+        hit.flash.material && hit.flash.material.dispose && hit.flash.material.dispose();
+        hit.flash = null;
+      }
     }
   }
 
@@ -853,6 +1015,7 @@
         hit.ring.material.opacity = Math.min(0.95, fade);
         hit.ring.visible = fade > 0.05 && hit.shock < 20000;
       }
+      stepCrown(hit);
     }
     for (let i = 0; i < state.hi; i++) {
       if (!p.on[i]) continue;
@@ -1116,7 +1279,7 @@
     mark();
     const note = document.createElement("div");
     note.style.cssText = "flex-basis:100%;color:#9aa3ad;font-size:11px";
-    note.textContent = "Blue water stays in the basins. Shock, offset smoke, and crust wake on impact.";
+    note.textContent = "Blue water stays in the basins. Impact throws a spike crown, offset fire, and crust.";
     const read = document.createElement("div");
     read.style.cssText = "flex-basis:100%;color:#d7dee6;font-variant-numeric:tabular-nums";
     read.textContent = "loading relief · sea level 14.7 psi";
