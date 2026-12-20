@@ -1,0 +1,9 @@
+/**
+ * Visible Universe Engine — Shared Core Barrel Entry Point
+ * Zero external dependencies; reusable in browsers and Node.js.
+ */
+
+export * from "./prng.js";
+export * from "./globals.js";
+export * from "./hierarchy.js";
+export * from "./exporter.js";
