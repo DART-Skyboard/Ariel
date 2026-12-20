@@ -431,6 +431,31 @@
     #app { grid-template-columns: 60px 215px 1fr; }
     .legend-row { gap: 8px; font-size: 9px; }
   }
+
+  #boot-error {
+    position: fixed; top: 56px; left: 50%; transform: translateX(-50%);
+    z-index: 200; display: none; max-width: 90vw;
+    background: rgba(127, 29, 29, 0.95); border: 1px solid #f87171;
+    color: #fee2e2; padding: 10px 16px; border-radius: 7px;
+    font-family: var(--mono); font-size: 11px; box-shadow: 0 12px 32px rgba(0,0,0,0.6);
+  }
+  #boot-error.visible { display: block; }
+  #touch-pad {
+    position: absolute; right: 94px; bottom: 54px; z-index: 19;
+    display: none; align-items: flex-end; gap: 10px;
+  }
+  #touch-pad.visible { display: flex; }
+  .tpad-grid { display: grid; grid-template-columns: repeat(3, 38px); grid-template-rows: repeat(3, 38px); gap: 4px; }
+  .tpad-btn {
+    background: rgba(11, 16, 25, 0.85); border: 1px solid rgba(56, 189, 248, 0.45);
+    color: #e0f2fe; border-radius: 7px; font-weight: 700; font-size: 13px;
+    display: flex; align-items: center; justify-content: center; touch-action: none;
+    user-select: none; cursor: pointer;
+  }
+  .tpad-btn:active { background: rgba(56, 189, 248, 0.35); }
+  .tpad-vert { display: flex; flex-direction: column; gap: 4px; }
+  .tpad-vert .tpad-btn { width: 52px; height: 38px; font-size: 10px; }
+
 </style>
 </head>
 <body>
@@ -456,7 +481,8 @@
       <button class="top-btn" id="btn-save" title="Save project (.vue.json + localStorage)">SAVE</button>
       <button class="top-btn" id="btn-load" title="Load project (.vue.json)">LOAD</button>
       <input type="file" id="file-load-input" accept=".json,.vue.json" style="display:none">
-      <button class="top-btn primary" id="btn-play" title="Toggle Playable Test Mode (excluded from export)">PLAY MODE</button>
+      <button class="top-btn primary" id="btn-walk-fp" title="Land on focused world in 6'1&quot; (1.854 m) First-Person Surface Mode">WALK 6'1"</button>
+      <button class="top-btn primary" id="btn-play" title="Toggle Seamless Free-Fly Mode (Surface -> Space -> Galaxies; excluded from export)">FREE-FLY</button>
       <button class="top-btn primary" id="btn-export" title="Export clean universe (.vue.json, .usda, .glb, importers)">EXPORT</button>
       <button class="top-btn" id="btn-settings">SETTINGS</button>
       <button class="top-btn" id="btn-docs">DOCS</button>
@@ -573,18 +599,32 @@
 
     <!-- Playable Build / Test Mode HUD -->
     <div id="play-hud">
-      <div class="play-badge">● PLAYABLE TEST MODE (EXCLUDED FROM EXPORT)</div>
-      <div class="play-keys">WASD / Arrows: Fly · Space/Shift: Up/Down · Drag: Look</div>
+      <div class="play-badge" id="play-mode-badge">● FREE-FLY / FIRST-PERSON (EXCLUDED FROM EXPORT)</div>
+      <div class="play-keys">WASD/Arrows: Move · Space/Shift: Up/Down · Drag: Look · Gamepad Ready</div>
       <div class="play-telemetry">
-        <div>SPEED: <b id="play-speed-val">1.0×</b></div>
-        <div>GRAVITY: <b id="play-grav-val">0.00 m/s²</b></div>
-        <div>PRESSURE: <b id="play-pres-val">0.00 atm</b></div>
+        <div>SPEED: <b id="play-speed-val">1.5×</b></div>
+        <div>ALTITUDE: <b id="play-alt-val">1.85 m</b></div>
+        <div>GRAVITY: <b id="play-grav-val">9.81 m/s²</b></div>
+        <div>PRESSURE: <b id="play-pres-val">1.00 atm</b></div>
         <div>LOD TIER: <b id="play-lod-val">3 (Medium)</b></div>
+        <div>GAMEPAD: <b id="play-pad-val">NONE</b></div>
       </div>
       <div class="slider-group">
         <input type="range" id="play-speed-slider" min="0.2" max="10" step="0.2" value="1.5">
       </div>
-      <button class="full-btn" id="btn-exit-play">EXIT TEST MODE</button>
+      <div style="display:flex;gap:6px"><button class="full-btn accent" id="btn-toggle-fp-fly">SWITCH TO FREE-FLY</button><button class="full-btn" id="btn-exit-play">EXIT</button></div>
+    </div>
+
+    <!-- Mobile / Tablet Touch Controls for First-Person & Free-Fly -->
+    <div id="touch-pad" aria-label="Touch Movement Controls">
+      <div class="tpad-grid">
+        <div></div><button class="tpad-btn" data-key="KeyW">▲</button><div></div>
+        <button class="tpad-btn" data-key="KeyA">◀</button><button class="tpad-btn" data-key="KeyS">▼</button><button class="tpad-btn" data-key="KeyD">▶</button>
+      </div>
+      <div class="tpad-vert">
+        <button class="tpad-btn" data-key="Space">UP</button>
+        <button class="tpad-btn" data-key="ShiftLeft">DOWN</button>
+      </div>
     </div>
 
     <!-- Bottom Legend & Scale Bar -->
@@ -659,8 +699,8 @@
   </div>
 </div>
 
+<div id="boot-error"></div>
 <div class="toast" id="toast"></div>
-
 <script type="importmap">
 {
   "imports": {
@@ -668,6 +708,16 @@
     "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
   }
 }
+</script>
+<script>
+window.addEventListener("error", function(e) {
+  var b = document.getElementById("boot-error");
+  if (b) { b.textContent = "Visible Universe Engine error: " + (e.message || e); b.classList.add("visible"); }
+});
+window.addEventListener("unhandledrejection", function(e) {
+  var b = document.getElementById("boot-error");
+  if (b) { b.textContent = "Visible Universe Engine error: " + (e.reason && e.reason.message ? e.reason.message : e.reason); b.classList.add("visible"); }
+});
 </script>
 <script src="https://unpkg.com/jszip@3.10.1/dist/jszip.min.js"></script>
 <script type="module" src="./visible-universe-engine-app.js"></script>

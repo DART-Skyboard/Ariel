@@ -12,7 +12,9 @@ import {
   setLodBias,
   setCellResolution,
   computeAutoLOD,
+  FIRST_PERSON_EYE_HEIGHT_M,
   computeAutoTessellation,
+  computeAltitudeLOD,
   groundSlope,
   skirtDrop,
   registerPlugin,
@@ -204,6 +206,18 @@ test("7. Static safety checks on web app files & app grid", () => {
   assert.ok(appHtml.includes("visible-universe-engine-app.js"));
   assert.ok(indexHtml.includes("/visible-universe-engine.html"));
   assert.ok(indexHtml.includes("/icons/visible-universe-engine-vue.svg"));
+});
+
+
+test("8. First-Person 6'1\" eye height (1.854 m) & Altitude Auto-LOD", () => {
+  assert.equal(FIRST_PERSON_EYE_HEIGHT_M, 1.854);
+  const cfg = createGlobalConfig();
+  const groundLod = computeAltitudeLOD(1.854, 6371, cfg);
+  const orbitLod = computeAltitudeLOD(250000, 6371, cfg);
+  assert.equal(groundLod.zone, "ground");
+  assert.equal(orbitLod.zone, "orbit");
+  assert.ok(groundLod.detailFactor > orbitLod.detailFactor, "Ground altitude must yield higher detail than orbit");
+  assert.ok(groundLod.segments >= orbitLod.segments, "Ground altitude must yield >= tessellation segments");
 });
 
 console.log(`\nALL ${passed}/${passed} VISIBLE UNIVERSE ENGINE TESTS PASSED.`);

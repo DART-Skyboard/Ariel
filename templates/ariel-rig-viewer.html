@@ -174,7 +174,7 @@ function gameKernelSource(SRC){
 
 const KS=gameKernelSource(GAME.html);
 const isMobile=/iPhone|iPad|Android/i.test(navigator.userAgent);
-const GFX={preset:'high',isMobile,shadows:false,envReflections:false};
+const GFX={preset:'high',isMobile,shadows:true,envReflections:true};
 window.GFX=GFX;
 const freshBoardConfig=()=>new Function('return '+KS.boardCfg)();
 const STATE={boardConfig:freshBoardConfig()};
@@ -187,10 +187,17 @@ function newKernel(){
 let _uiLoaded=false;
 async function ensureCharUi(){
   if(_uiLoaded) return; _uiLoaded=true;
-  for(const path of ['ui/dm-chars.js','ui/dm-charlook.js']){
+  for(const path of ['ui/dm-chars.js','ui/dm-skin-sss.js','ui/dm-charlook.js']){
     try{ const r=await fetch(abs(path)); if(!r.ok) continue; const s=document.createElement('script'); s.textContent=await r.text(); document.head.appendChild(s); }
     catch(e){ console.warn(path, e); }
   }
+  try{
+    if(window.DMSkinSSS&&window.DMSkinSSS.MICRO_URLS){
+      for(const k of Object.keys(window.DMSkinSSS.MICRO_URLS)){
+        window.DMSkinSSS.MICRO_URLS[k]=abs(window.DMSkinSSS.MICRO_URLS[k]);
+      }
+    }
+  }catch(e){ console.warn('DMSkinSSS MICRO_URLS', e); }
 }
 async function pilotDef(id){
   await ensureCharUi();
@@ -208,11 +215,64 @@ renderer.toneMapping=THREE.ACESFilmicToneMapping; renderer.toneMappingExposure=1
 stage.appendChild(renderer.domElement);
 await renderer.init();
 renderer.setClearColor(0x000000,0);                    // transparent: the stage colour or your background shows through
+renderer.shadowMap.enabled=true;
+renderer.shadowMap.type=THREE.PCFSoftShadowMap;
 const scene=new THREE.Scene();
-scene.add(new THREE.HemisphereLight(0xffffff,0x556070,1.6));
-const key=new THREE.DirectionalLight(0xffffff,2.2);key.position.set(-2,3,4);scene.add(key);
-const rim=new THREE.DirectionalLight(0x9fd2ff,1.2);rim.position.set(3,2,-3);scene.add(rim);
+// Procedural Studio IBL Environment Map (works on both WebGPU and WebGL2)
+try{
+  const pmrem=new THREE.PMREMGenerator(renderer);
+  const envScene=new THREE.Scene();
+  envScene.background=new THREE.Color(0x1f2a38);
+  const softTop=new THREE.Mesh(new THREE.PlaneGeometry(14,14),new THREE.MeshBasicMaterial({color:0xfff4e4,side:THREE.DoubleSide}));
+  softTop.position.set(0,7,0); softTop.rotation.x=Math.PI/2; envScene.add(softTop);
+  const softKey=new THREE.Mesh(new THREE.PlaneGeometry(10,8),new THREE.MeshBasicMaterial({color:0xffe4c4,side:THREE.DoubleSide}));
+  softKey.position.set(-6,4,7); softKey.lookAt(0,1,0); envScene.add(softKey);
+  const softRim=new THREE.Mesh(new THREE.PlaneGeometry(10,8),new THREE.MeshBasicMaterial({color:0x8ec5ff,side:THREE.DoubleSide}));
+  softRim.position.set(6,3,-7); softRim.lookAt(0,1,0); envScene.add(softRim);
+  const softGnd=new THREE.Mesh(new THREE.PlaneGeometry(16,16),new THREE.MeshBasicMaterial({color:0x3d2f28,side:THREE.DoubleSide}));
+  softGnd.position.set(0,-4,0); softGnd.rotation.x=-Math.PI/2; envScene.add(softGnd);
+  const envRT=pmrem.fromScene(envScene,0.04);
+  scene.environment=envRT.texture;
+  pmrem.dispose();
+}catch(e){ console.warn('PMREM env skipped:', e); }
+const hemi=new THREE.HemisphereLight(0xcfe4ff,0x4a3b32,0.95); scene.add(hemi);
+const key=new THREE.DirectionalLight(0xffe6cc,2.45);
+key.position.set(-2.4,3.8,3.6);
+key.castShadow=true;
+key.shadow.mapSize.set(2048,2048);
+key.shadow.camera.near=0.2; key.shadow.camera.far=16;
+key.shadow.camera.left=-2.6; key.shadow.camera.right=2.6;
+key.shadow.camera.top=2.8; key.shadow.camera.bottom=-1.4;
+key.shadow.bias=-0.0004; key.shadow.normalBias=0.025;
+key.userData.shadowKey=true;
+scene.add(key); scene.add(key.target);
+const rim=new THREE.DirectionalLight(0x8ec5ff,1.45); rim.position.set(3.2,2.4,-3.4); scene.add(rim);
+const fill=new THREE.DirectionalLight(0xffb894,0.45); fill.position.set(1.8,-0.8,2.2); scene.add(fill);
+const shadowFloor=new THREE.Mesh(new THREE.PlaneGeometry(12,12),new THREE.ShadowMaterial({opacity:0.36}));
+shadowFloor.rotation.x=-Math.PI/2; shadowFloor.position.y=0.001; shadowFloor.receiveShadow=true; scene.add(shadowFloor);
 const grid=new THREE.GridHelper(4,16,0x7a8791,0x9aa5ad);grid.material.opacity=.35;grid.material.transparent=true;scene.add(grid);
+const TARGET_STAND_HEIGHT=1.72;
+async function applyViewerLookAndScale(charObj, normalizeStand){
+  if(!charObj||!charObj.root) return;
+  if(normalizeStand && charObj.rawHeight>0.01){
+    const s=TARGET_STAND_HEIGHT/charObj.rawHeight;
+    charObj.root.scale.setScalar(s);
+    charObj.root.updateMatrixWorld(true);
+    const b2=new THREE.Box3().setFromObject(charObj.root);
+    charObj.root.position.y+=-b2.min.y;
+  }
+  charObj.root.traverse(o=>{
+    if(!o.isMesh) return;
+    o.castShadow=true; o.receiveShadow=true;
+    const ms=Array.isArray(o.material)?o.material:(o.material?[o.material]:[]);
+    ms.forEach(m=>{ if(m&&'envMapIntensity' in m && m.envMapIntensity===1) m.envMapIntensity=0.72; });
+  });
+  try{
+    if(window.DMCharLook&&typeof window.DMCharLook.apply==='function'){
+      await window.DMCharLook.apply(charObj.root,{THREE,env:'game',tier:'high'});
+    }
+  }catch(e){ console.warn('DMCharLook.apply', e); }
+}
 const cam=new THREE.PerspectiveCamera(35,1,0.01,200);cam.position.set(0,1.3,4);
 const ctl=new OrbitControls(cam,renderer.domElement);ctl.minDistance=0.05;ctl.maxDistance=60;ctl.enableDamping=false;ctl.screenSpacePanning=true;ctl.zoomToCursor=true;ctl.touches={ONE:THREE.TOUCH.ROTATE,TWO:THREE.TOUCH.DOLLY_PAN};ctl.mouseButtons={LEFT:THREE.MOUSE.ROTATE,MIDDLE:THREE.MOUSE.DOLLY,RIGHT:THREE.MOUSE.PAN};ctl.target.set(0,0.95,0);ctl.update();
 function resize(){const w=stage.clientWidth,h=stage.clientHeight;renderer.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix();}
@@ -331,6 +391,7 @@ async function loadAll(src){
   CHAR.rawHeight=rh>0.001?rh:1; CHAR.scaleForBoard=K._clamp(K.CHAR_BOARD_TARGET_UNITS/CHAR.rawHeight,0.02,5); CHAR.feetOffset=-box.min.y;
   CHAR.loaded=true; CHAR.root.visible=true; scene.add(CHAR.root);
   CHAR.root.traverse(o=>{ if(o.isMesh) o.frustumCulled=false; });
+  await applyViewerLookAndScale(CHAR, !wantBoard);
   const notes=[Object.keys(CHAR.bones).length+' bones'];
   if(a){ const ag=await parseGLB(a); rawClips=ag.animations.slice(); K.buildActions(ag); notes.push(rawClips.length+' clips in the animation file, '+Object.keys(CHAR.actions).filter(k=>CHAR.actions[k]).length+' game states'); }
   else notes.push('no animation file');
@@ -438,6 +499,7 @@ async function loadEmma(){
     CHAR.rawHeight=rh>0.001?rh:1; CHAR.scaleForBoard=K._clamp(K.CHAR_BOARD_TARGET_UNITS/CHAR.rawHeight,0.02,5); CHAR.feetOffset=-box.min.y;
     CHAR.loaded=true; CHAR.root.visible=true; scene.add(CHAR.root);
     CHAR.root.traverse(o=>{ if(o.isMesh) o.frustumCulled=false; });
+    await applyViewerLookAndScale(CHAR, true);
     const notes=['Emma: '+Object.keys(CHAR.bones).length+' bones, '+(c.buf.byteLength/1e6).toFixed(1)+' MB model (from '+(c.from===GAME.base?'game commit':c.from.replace(/^https:\/\/raw\.githubusercontent\.com\//,''))+')'];
     const ag=await parseGLB(a.buf); rawClips=ag.animations.slice(); K.buildActions(ag);
     notes.push(rawClips.length+' clips in the animation file, '+Object.keys(CHAR.actions).filter(k=>CHAR.actions[k]).length+' game states');
@@ -617,6 +679,7 @@ function tick(){
     }
   }
   ctl.update();
+  try{ if(window.DMCharLook&&typeof window.DMCharLook.tick==='function') window.DMCharLook.tick(dt,{scene,dt,sunDir:key.position}); }catch(e){}
   renderer.render(scene,cam);
   if(hair&&(simT-statT)>0.5){ statT=simT; const s=hair.stats; $('hairstats').textContent=(s.drawn||s.strands)+' strands drawn, '+s.guides+' simulated, '+(s.ms||0).toFixed(1)+' ms/frame'+(s.contacts!=null?', '+s.contacts+' contacts':''); }
   requestAnimationFrame(tick);

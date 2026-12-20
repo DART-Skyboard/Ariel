@@ -9,12 +9,16 @@
 
 import { clamp, radicalCircumference } from "./prng.js";
 
+export const FIRST_PERSON_EYE_HEIGHT_M = 1.854;
+export const FIRST_PERSON_EYE_HEIGHT_LABEL = "6'1\" (1.854 m)";
+
 export const SCALE_TIERS = Object.freeze([
   { id: "overview",    index: 0, label: "OVERVIEW",     title: "Galaxy Cluster (All)", subtitle: "Volumetric Universe View", unitLabel: "1 Gly",     unitMeters: 9.461e24 },
   { id: "quadrant",    index: 1, label: "QUADRANT",     title: "Quadrant Region",      subtitle: "Galaxy Cluster Region",    unitLabel: "125 Mly",   unitMeters: 1.183e24 },
   { id: "galaxy",      index: 2, label: "GALAXY",       title: "Isolate Galaxy",       subtitle: "Solar System View",        unitLabel: "25 kly",    unitMeters: 2.365e20 },
   { id: "star-system", index: 3, label: "SOLAR SYSTEM", title: "Star System",          subtitle: "Orbital & Asteroid View",  unitLabel: "10 AU",     unitMeters: 1.496e12 },
-  { id: "world",       index: 4, label: "WORLD",        title: "Planetary Surface",    subtitle: "Atmosphere & Terrain LOD", unitLabel: "10,000 km", unitMeters: 1.0e7 }
+  { id: "world",       index: 4, label: "WORLD",        title: "Planetary Orbit",      subtitle: "Atmosphere & Planet LOD",  unitLabel: "10,000 km", unitMeters: 1.0e7 },
+  { id: "surface",     index: 5, label: "SURFACE",      title: "Walkable Terrain (6'1\")", subtitle: "First-Person & Free-Fly", unitLabel: "100 m", unitMeters: 100 }
 ]);
 
 export const QUALITY_PRESETS = Object.freeze({
@@ -304,4 +308,22 @@ export function registerPlugin(config, plugin) {
 export function isPluginEnabled(config, pluginId) {
   const found = config?.plugins?.find((p) => p.id === pluginId);
   return found ? Boolean(found.enabled) : true;
+}
+
+export function computeAltitudeLOD(altitudeM, radiusKm = 6371, config = null) {
+  const alt = Math.max(0, Number(altitudeM) || 0);
+  const cfg = config || createGlobalConfig();
+  const radiusM = Math.max(1000, (Number(radiusKm) || 6371) * 1000);
+  const altRatio = alt / radiusM;
+  const bias = cfg.lod.biasFactor || 1.0;
+  const detailFactor = clamp(1.0 / (1.0 + Math.log10(1 + alt / 250) * (0.42 / bias)), 0.12, 1.0);
+  const level = clamp(Math.round(detailFactor * cfg.lod.maxLodLevel), 0, cfg.lod.maxLodLevel);
+  const maxSeg = cfg.lod.maxTessellation || 48;
+  const segments = Math.round(16 + (maxSeg - 16) * detailFactor);
+  const zone = alt < 120 ? "ground"
+    : alt < 18000 ? "low-atmosphere"
+      : alt < 120000 ? "upper-atmosphere"
+        : altRatio < 2.5 ? "orbit"
+          : "deep-space";
+  return { altitudeM: alt, zone, level, label: lodLevelLabel(level), detailFactor, segments };
 }

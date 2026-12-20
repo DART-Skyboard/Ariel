@@ -1,12 +1,15 @@
 /**
  * Visible Universe Engine — Standalone Web App Controller
- * Continuous 5-tier WebGL 3D viewport + Inspector + Playable Test Mode + Clean Export.
+ * Continuous 6-tier WebGL 3D viewport (Overview -> Quadrant -> Galaxy -> Star System -> World -> Surface)
+ * with 6'1" (1.854 m) First-Person Ground Mode, Seamless Free-Fly, Touch + Gamepad Controls, and Clean Export.
  * Imports pure shared core from ./engine/visible-universe/index.js (standalone, zero game-specific coupling).
  */
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import {
+  FIRST_PERSON_EYE_HEIGHT_M,
+  FIRST_PERSON_EYE_HEIGHT_LABEL,
   SCALE_TIERS,
   createGlobalConfig,
   applyQualityPreset,
@@ -14,6 +17,7 @@ import {
   setCellResolution,
   computeAutoLOD,
   computeAutoTessellation,
+  computeAltitudeLOD,
   randomSeedString,
   NameRegistry,
   generateUniverseOverview,
@@ -36,7 +40,7 @@ const state = {
   config: createGlobalConfig(),
   names: new NameRegistry(),
   activeRailTab: "explorer",
-  activeTier: "overview", // overview | quadrant | galaxy | star-system | world
+  activeTier: "overview", // overview | quadrant | galaxy | star-system | world | surface
   overview: null,
   quadrant: null,
   galaxy: null,
@@ -52,7 +56,13 @@ const state = {
   autoRotate: false,
   simPaused: false,
   playMode: false,
+  navMode: "orbit", // orbit | first-person | free-fly
   playSpeed: 1.5,
+  fpYaw: 0,
+  fpPitch: -0.06,
+  fpVelY: 0,
+  fpOnGround: true,
+  altitudeM: 0,
   liveLod: { level: 3, label: "3 (Medium)", detailFactor: 0.6, segments: 48 },
   activeTool: "focus"
 };
@@ -69,10 +79,15 @@ const gizmoCtx = gizmoCanvas.getContext("2d");
 
 function showToast(msg) {
   const t = $("toast");
+  if (!t) return;
   t.textContent = msg;
   t.classList.add("show");
   clearTimeout(showToast._timer);
   showToast._timer = setTimeout(() => t.classList.remove("show"), 2600);
+}
+
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
 }
 
 /* ── Three.js Continuous Scene Setup ──────────────────────────────── */
@@ -82,25 +97,29 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.08;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x04070e);
 
-const camera = new THREE.PerspectiveCamera(48, 1, 0.05, 800);
+const camera = new THREE.PerspectiveCamera(48, 1, 0.05, 1200);
 camera.position.set(17, 13, 21);
 
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
 controls.dampingFactor = 0.065;
-controls.minDistance = 2.2;
-controls.maxDistance = 85;
+controls.minDistance = 1.2;
+controls.maxDistance = 95;
 controls.target.set(0, 0, 0);
 
 // Global Lighting
 const ambLight = new THREE.AmbientLight(0x3a4f70, 0.55);
-const hemiLight = new THREE.HemisphereLight(0x7cc4ff, 0x101828, 0.65);
-const dirLight = new THREE.DirectionalLight(0xfff5e4, 2.2);
-dirLight.position.set(22, 18, 20);
+const hemiLight = new THREE.HemisphereLight(0x7cc4ff, 0x101828, 0.72);
+const dirLight = new THREE.DirectionalLight(0xfff5e4, 2.25);
+dirLight.position.set(24, 22, 20);
+dirLight.castShadow = true;
+dirLight.shadow.mapSize.set(1024, 1024);
 scene.add(ambLight, hemiLight, dirLight);
 
 // Persistent Deep Background Starfield
@@ -109,7 +128,7 @@ function createStarfield() {
   const pos = new Float32Array(count * 3);
   const col = new Float32Array(count * 3);
   for (let i = 0; i < count; i++) {
-    const r = 120 + Math.random() * 240;
+    const r = 140 + Math.random() * 260;
     const theta = Math.random() * Math.PI * 2;
     const phi = Math.acos(2 * Math.random() - 1);
     pos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
@@ -123,10 +142,11 @@ function createStarfield() {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
-  const mat = new THREE.PointsMaterial({ size: 0.75, vertexColors: true, transparent: true, opacity: 0.65, depthWrite: false });
+  const mat = new THREE.PointsMaterial({ size: 0.78, vertexColors: true, transparent: true, opacity: 0.72, depthWrite: false });
   return new THREE.Points(geo, mat);
 }
-scene.add(createStarfield());
+const bgStars = createStarfield();
+scene.add(bgStars);
 
 // Procedural Soft Glow & Spiral Sprite Textures
 function makeGlowTexture(innerHex, outerHex, spiral = false) {
@@ -169,7 +189,7 @@ const TEX_GOLD = makeGlowTexture("#ffffff", "rgba(251,191,36,0.88)", true);
 const TEX_STAR = makeGlowTexture("#ffffff", "rgba(255,230,170,0.78)", false);
 const TEX_DUST = makeGlowTexture("rgba(125,211,252,0.28)", "rgba(99,102,241,0.12)", false);
 
-// Active Tier Scene Group + Isolated Test Mode Group
+// Active Tier Scene Group + Isolated Test/Free-Fly Rig
 let tierGroup = new THREE.Group();
 scene.add(tierGroup);
 let pickables = [];
@@ -179,14 +199,17 @@ let dustGroupRef = null;
 let highlightMeshRef = null;
 let worldPlanetMesh = null;
 let worldLastSegments = 0;
-
-// Test Mode Group (completely excluded from exports and disposed on exit)
+let surfaceTerrainSampler = null;
 let testModeGroup = null;
+
 const keysPressed = new Set();
+let fpDragging = false;
+let fpLastX = 0;
+let fpLastY = 0;
 
 // Smooth Camera Fly-In Animation Target
 let camAnim = null;
-function flyCameraTo(pos, target, durationMs = 680) {
+function flyCameraTo(pos, target, durationMs = 650) {
   camAnim = {
     startPos: camera.position.clone(),
     endPos: new THREE.Vector3(...pos),
@@ -208,7 +231,7 @@ function disposeGroup(grp) {
   while (grp.children.length) grp.remove(grp.children[0]);
 }
 
-/* ── Helper: Dashed Volumetric 3D Cubic Grid (LineSegments) ── */
+/* ── Helper: Dashed Volumetric 3D Cubic Grid (LineSegments) ───────── */
 
 function buildVolumetricGrid(size = 18, divisions = 4, color = 0x4b6384, opacity = 0.42) {
   const half = size * 0.5;
@@ -219,7 +242,6 @@ function buildVolumetricGrid(size = 18, divisions = 4, color = 0x4b6384, opacity
     const a = -half + i * step;
     for (let j = 0; j <= divisions; j++) {
       const b = -half + j * step;
-      // Only outer faces + key interior lines to keep the volumetric cube crisp like the mockup
       const onOuter = i === 0 || i === divisions || j === 0 || j === divisions || (i === divisions / 2 && j === divisions / 2);
       if (!onOuter) continue;
       verts.push(-half, a, b, half, a, b);
@@ -276,7 +298,13 @@ function buildOrbitRing(radius, tilt = 0, color = 0x3b82f6, segments = 96) {
   return new THREE.LineSegments(geo, mat);
 }
 
-/* ── 5-Tier Continuous Scene Builders ─────────────────────────────── */
+function hexToRgb01(hex) {
+  const h = String(hex || "#808080").replace("#", "");
+  const n = parseInt(h.length === 3 ? h.split("").map((c) => c + c).join("") : h, 16) || 0x808080;
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+
+/* ── 6-Tier Continuous Scene Builders ─────────────────────────────── */
 
 function rebuildActiveScene(animateCam = true) {
   disposeGroup(tierGroup);
@@ -287,12 +315,17 @@ function rebuildActiveScene(animateCam = true) {
   highlightMeshRef = null;
   worldPlanetMesh = null;
   worldLastSegments = 0;
+  surfaceTerrainSampler = null;
+  scene.fog = null;
+  scene.background = new THREE.Color(0x04070e);
+  bgStars.visible = true;
 
   if (state.activeTier === "overview") buildOverviewScene(animateCam);
   else if (state.activeTier === "quadrant") buildQuadrantScene(animateCam);
   else if (state.activeTier === "galaxy") buildGalaxyScene(animateCam);
   else if (state.activeTier === "star-system") buildStarSystemScene(animateCam);
   else if (state.activeTier === "world") buildWorldScene(animateCam);
+  else if (state.activeTier === "surface") buildSurfaceTerrainScene(animateCam);
 
   updateViewportHud();
   renderInspector();
@@ -304,12 +337,10 @@ function buildOverviewScene(animateCam) {
   const HALF = CUBE * 0.5;
   const cellSpan = CUBE / ov.macroGridDivisions;
 
-  // Volumetric Dashed Cubic Grid
   gridLinesRef = buildVolumetricGrid(CUBE, 4, 0x526b8c, 0.45);
   gridLinesRef.visible = state.showGrid;
   tierGroup.add(gridLinesRef);
 
-  // Cosmic Web Filaments
   if (ov.filaments.length > 0) {
     const fVerts = [];
     const fCols = [];
@@ -326,7 +357,6 @@ function buildOverviewScene(animateCam) {
     tierGroup.add(new THREE.LineSegments(fGeo, fMat));
   }
 
-  // Galaxy Cluster Sprites + Dense Star Cloud
   const cloudPos = [];
   const cloudCol = [];
   const spriteGroup = new THREE.Group();
@@ -345,7 +375,6 @@ function buildOverviewScene(animateCam) {
     spriteGroup.add(sp);
     pickables.push(sp);
 
-    // Local halo stars around each cluster
     const cColor = new THREE.Color(cl.hue === "blue" ? 0x7dd3fc : cl.hue === "violet" ? 0xc084fc : 0xfcd34d);
     for (let k = 0; k < 14; k++) {
       cloudPos.push(
@@ -366,7 +395,6 @@ function buildOverviewScene(animateCam) {
     tierGroup.add(new THREE.Points(cGeo, cMat));
   }
 
-  // Interstellar Dust Clouds
   dustGroupRef = new THREE.Group();
   dustGroupRef.visible = state.showDust && state.config.atmosphere.dustClouds;
   for (const d of ov.dustClouds) {
@@ -379,13 +407,12 @@ function buildOverviewScene(animateCam) {
   }
   tierGroup.add(dustGroupRef);
 
-  // Highlighted Selected Volumetric Cell Cube (glowing cyan like mockup)
   const sel = state.selectedCell || ov.cells[0];
   highlightMeshRef = buildGlowingCellCube(cellSpan * 1.45, 0x38bdf8);
   highlightMeshRef.position.set(sel.pos[0] * HALF, sel.pos[1] * HALF, sel.pos[2] * HALF);
   tierGroup.add(highlightMeshRef);
 
-  if (animateCam) flyCameraTo([17.5, 12.5, 21.5], [0, 0, 0]);
+  if (animateCam && state.navMode === "orbit") flyCameraTo([17.5, 12.5, 21.5], [0, 0, 0]);
 }
 
 function buildQuadrantScene(animateCam) {
@@ -411,16 +438,13 @@ function buildQuadrantScene(animateCam) {
     gGroup.add(sp);
     pickables.push(sp);
 
-    // Subtle selection ring if selected
     if (state.selectedGalaxy && state.selectedGalaxy.id === g.id) {
-      const ring = buildGlowingCellCube(sc * 0.9, 0x38bdf8);
-      gGroup.add(ring);
+      gGroup.add(buildGlowingCellCube(sc * 0.9, 0x38bdf8));
     }
-
     tierGroup.add(gGroup);
   }
 
-  if (animateCam) flyCameraTo([14.5, 10.5, 16.5], [0, 0, 0]);
+  if (animateCam && state.navMode === "orbit") flyCameraTo([14.5, 10.5, 16.5], [0, 0, 0]);
 }
 
 function buildGalaxyScene(animateCam) {
@@ -432,7 +456,6 @@ function buildGalaxyScene(animateCam) {
   gridLinesRef.visible = state.showGrid;
   tierGroup.add(gridLinesRef);
 
-  // Volumetric Galaxy Disk Particles
   const pCount = Math.round(2800 * (state.config.lod.biasFactor || 1));
   const pos = new Float32Array(pCount * 3);
   const col = new Float32Array(pCount * 3);
@@ -460,7 +483,6 @@ function buildGalaxyScene(animateCam) {
   tierGroup.add(disk);
   animatedRefs.push({ obj: disk, type: "spinY", speed: 0.03 });
 
-  // Interstellar Nebulae / Dust Clouds
   dustGroupRef = new THREE.Group();
   dustGroupRef.visible = state.showDust && state.config.atmosphere.interstellarNebulae;
   for (const n of gal.nebulae) {
@@ -474,7 +496,6 @@ function buildGalaxyScene(animateCam) {
   }
   tierGroup.add(dustGroupRef);
 
-  // Selectable Visible Star Systems
   for (const s of gal.starSystems) {
     const sp = new THREE.Sprite(new THREE.SpriteMaterial({
       map: TEX_STAR, color: s.color, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false
@@ -487,35 +508,29 @@ function buildGalaxyScene(animateCam) {
     pickables.push(sp);
   }
 
-  if (animateCam) flyCameraTo([11.5, 9.2, 13.5], [0, 0, 0]);
+  if (animateCam && state.navMode === "orbit") flyCameraTo([11.5, 9.2, 13.5], [0, 0, 0]);
 }
 
 function buildStarSystemScene(animateCam) {
   const sys = state.starSystem;
 
-  // Central Star + Corona
   const starRadius = Math.min(2.2, 0.95 + sys.star.radiusSolar * 0.18);
   const starGeo = new THREE.SphereGeometry(starRadius, 36, 24);
   const starMat = new THREE.MeshBasicMaterial({ color: sys.star.color });
-  const starMesh = new THREE.Mesh(starGeo, starMat);
-  tierGroup.add(starMesh);
+  tierGroup.add(new THREE.Mesh(starGeo, starMat));
 
   const corona = new THREE.Sprite(new THREE.SpriteMaterial({
     map: TEX_STAR, color: sys.star.coronaColor, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false
   }));
   corona.scale.set(starRadius * 5.2, starRadius * 5.2, 1);
   tierGroup.add(corona);
+  tierGroup.add(new THREE.PointLight(sys.star.color, 3.2, 120, 0.6));
 
-  const starLight = new THREE.PointLight(sys.star.color, 3.2, 120, 0.6);
-  tierGroup.add(starLight);
-
-  // Orbiting Planets + Moons
   const styleColors = { lush: 0x3b9e6c, mesa: 0xc87444, ice: 0x9cd8f5, crater: 0x868c96, volcanic: 0xd94e28 };
   for (const p of sys.planets) {
     const orbitR = 2.6 + p.orbitAU * 2.2;
     tierGroup.add(buildOrbitRing(orbitR, p.orbitTilt, 0x38bdf8, 96));
 
-    const pivot = new THREE.Group();
     const pRadius = Math.max(0.28, Math.min(0.85, p.radiusKm / 11500));
     const pMesh = new THREE.Mesh(
       new THREE.SphereGeometry(pRadius, 24, 16),
@@ -528,18 +543,18 @@ function buildStarSystemScene(animateCam) {
     );
     pMesh.position.set(Math.cos(p.orbitPhase) * orbitR, Math.sin(p.orbitPhase) * orbitR * p.orbitTilt, Math.sin(p.orbitPhase) * orbitR);
     pMesh.userData = { pickType: "world", entity: p };
-    pivot.add(pMesh);
+    tierGroup.add(pMesh);
     pickables.push(pMesh);
 
     if (p.hasRings) {
-      const rGeo = new THREE.RingGeometry(pRadius * 1.35, pRadius * 2.15, 48);
-      const rMat = new THREE.MeshBasicMaterial({ color: 0xcbd5e1, side: THREE.DoubleSide, transparent: true, opacity: 0.42 });
-      const ring = new THREE.Mesh(rGeo, rMat);
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(pRadius * 1.35, pRadius * 2.15, 48),
+        new THREE.MeshBasicMaterial({ color: 0xcbd5e1, side: THREE.DoubleSide, transparent: true, opacity: 0.42 })
+      );
       ring.rotation.x = Math.PI * 0.44;
       pMesh.add(ring);
     }
 
-    tierGroup.add(pivot);
     animatedRefs.push({
       type: "orbit",
       mesh: pMesh,
@@ -550,7 +565,6 @@ function buildStarSystemScene(animateCam) {
     });
   }
 
-  // Asteroid Belts
   for (const belt of sys.asteroidBelts) {
     const pos = new Float32Array(belt.count * 3);
     const inR = 2.6 + belt.innerAU * 2.2;
@@ -569,7 +583,6 @@ function buildStarSystemScene(animateCam) {
     animatedRefs.push({ obj: bPts, type: "spinY", speed: 0.04 });
   }
 
-  // Comets
   for (const c of sys.comets) {
     const r = 2.6 + ((c.perihelionAU + c.aphelionAU) * 0.35) * 2.2;
     const sp = new THREE.Sprite(new THREE.SpriteMaterial({
@@ -580,7 +593,7 @@ function buildStarSystemScene(animateCam) {
     tierGroup.add(sp);
   }
 
-  if (animateCam) flyCameraTo([0, 12.5, 22], [0, 0, 0]);
+  if (animateCam && state.navMode === "orbit") flyCameraTo([0, 12.5, 22], [0, 0, 0]);
 }
 
 function buildWorldPlanetMesh(segments) {
@@ -611,13 +624,14 @@ function buildWorldScene(animateCam) {
   });
   worldPlanetMesh = new THREE.Mesh(pGeo, pMat);
   worldPlanetMesh.scale.setScalar(PLANET_SCALE);
+  worldPlanetMesh.userData = { pickType: "surface", entity: w };
   tierGroup.add(worldPlanetMesh);
-  animatedRefs.push({ obj: worldPlanetMesh, type: "spinY", speed: 0.045 });
+  pickables.push(worldPlanetMesh);
+  animatedRefs.push({ obj: worldPlanetMesh, type: "spinY", speed: 0.035 });
 
-  // Strict Sea-Level Translucent Water Shell (if hasOcean)
   if (w.water.hasOcean) {
     const seaR = PLANET_SCALE * (1.0 + w.water.seaLevelNorm + 0.002);
-    const seaMesh = new THREE.Mesh(
+    tierGroup.add(new THREE.Mesh(
       new THREE.SphereGeometry(seaR, 48, 32),
       new THREE.MeshPhysicalMaterial({
         color: w.water.shallowColor,
@@ -627,13 +641,11 @@ function buildWorldScene(animateCam) {
         opacity: 0.56,
         clearcoat: 0.8
       })
-    );
-    tierGroup.add(seaMesh);
+    ));
   }
 
-  // Volumetric Atmosphere Halo + Cloud Deck
   if (w.atmosphere.enabled) {
-    const atmoMesh = new THREE.Mesh(
+    tierGroup.add(new THREE.Mesh(
       new THREE.SphereGeometry(PLANET_SCALE * 1.13, 40, 28),
       new THREE.MeshBasicMaterial({
         color: w.atmosphere.rayleighColor,
@@ -643,8 +655,7 @@ function buildWorldScene(animateCam) {
         blending: THREE.AdditiveBlending,
         depthWrite: false
       })
-    );
-    tierGroup.add(atmoMesh);
+    ));
 
     if (state.config.atmosphere.volumetricClouds && w.atmosphere.cloudCoverage > 0.05) {
       const cloudMesh = new THREE.Mesh(
@@ -658,14 +669,132 @@ function buildWorldScene(animateCam) {
         })
       );
       tierGroup.add(cloudMesh);
-      animatedRefs.push({ obj: cloudMesh, type: "spinY", speed: 0.075 });
+      animatedRefs.push({ obj: cloudMesh, type: "spinY", speed: 0.065 });
     }
   }
 
-  if (animateCam) flyCameraTo([8.2, 4.2, 9.8], [0, 0, 0]);
+  if (animateCam && state.navMode === "orbit") flyCameraTo([8.2, 4.2, 9.8], [0, 0, 0]);
 }
 
-/* ── Scale Transitions & Quick Travel ─────────────────────────────── */
+/* ── Tier 6: Walkable 3D Procedural Terrain Surface (6'1" / 1.854 m) ─ */
+
+function buildSurfaceTerrainScene(animateCam) {
+  const w = state.world;
+  const pal = w.palette || {};
+  const SIZE = 240; // 240 m × 240 m local walkable terrain patch
+  const segs = Math.min(128, Math.max(64, (state.config.lod.planetSegments || 48) * 2));
+  const seaLevelM = w.water.hasOcean ? 0.0 : -999;
+
+  // Deterministic local height sampler in meters using the planet's 3D terrainHeight
+  surfaceTerrainSampler = (x, z) => {
+    const dx = x * 0.0045;
+    const dz = z * 0.0045;
+    const dy = 1.0;
+    const raw = w.terrainHeight(dx, dy, dz, 0.015);
+    // Offset slightly upward so landing site around (0,0) is above sea level when ocean exists
+    const hM = (raw + (w.water.hasOcean ? 0.018 : 0.01)) * 420;
+    return hM;
+  };
+
+  const geo = new THREE.PlaneGeometry(SIZE, SIZE, segs, segs);
+  geo.rotateX(-Math.PI * 0.5);
+
+  const pos = geo.attributes.position;
+  const colors = new Float32Array(pos.count * 3);
+  const cDeep = hexToRgb01(pal.deepSea || "#0a2a4a");
+  const cShal = hexToRgb01(pal.shallowSea || "#167a8a");
+  const cSand = hexToRgb01(pal.sand || "#c7b28a");
+  const cLow  = hexToRgb01(pal.lowland || "#2d6a42");
+  const cHigh = hexToRgb01(pal.highland || "#4e5d44");
+  const cPeak = hexToRgb01(pal.peak || "#dce4ea");
+
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const z = pos.getZ(i);
+    const y = surfaceTerrainSampler(x, z);
+    pos.setY(i, y);
+
+    let rgb;
+    if (w.water.hasOcean && y < seaLevelM) {
+      const t = Math.min(1, Math.max(0, (seaLevelM - y) / 14));
+      rgb = [cShal[0] + (cDeep[0] - cShal[0]) * t, cShal[1] + (cDeep[1] - cShal[1]) * t, cShal[2] + (cDeep[2] - cShal[2]) * t];
+    } else if (w.water.hasOcean && y < seaLevelM + 2.2) {
+      rgb = cSand;
+    } else if (y < 14) {
+      rgb = cLow;
+    } else if (y < 28) {
+      rgb = cHigh;
+    } else {
+      rgb = cPeak;
+    }
+    colors[i * 3] = rgb[0];
+    colors[i * 3 + 1] = rgb[1];
+    colors[i * 3 + 2] = rgb[2];
+  }
+  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+
+  const terrainMesh = new THREE.Mesh(
+    geo,
+    new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: w.worldStyle === "ice" ? 0.38 : 0.86,
+      metalness: 0.04,
+      wireframe: state.showWireframe
+    })
+  );
+  terrainMesh.receiveShadow = true;
+  tierGroup.add(terrainMesh);
+
+  // Strict Sea-Level Water Plane
+  if (w.water.hasOcean) {
+    const waterMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(SIZE * 1.4, SIZE * 1.4),
+      new THREE.MeshPhysicalMaterial({
+        color: w.water.shallowColor,
+        roughness: 0.14,
+        metalness: 0.06,
+        transparent: true,
+        opacity: 0.72,
+        clearcoat: 0.85
+      })
+    );
+    waterMesh.rotation.x = -Math.PI * 0.5;
+    waterMesh.position.y = seaLevelM;
+    tierGroup.add(waterMesh);
+  }
+
+  // Atmospheric Sky Dome & Horizon Fog
+  const skyCol = new THREE.Color(w.atmosphere.enabled ? w.atmosphere.rayleighColor : "#050811");
+  if (w.atmosphere.enabled) {
+    const bgCol = skyCol.clone().multiplyScalar(0.32);
+    scene.background = bgCol;
+    scene.fog = new THREE.FogExp2(bgCol.getHex(), 0.0055);
+    bgStars.visible = w.atmosphere.pressureAtm < 0.25;
+  }
+
+  // Position player at 6'1" (1.854 m) above local terrain at landing site (0, 0)
+  const groundY = Math.max(seaLevelM + 0.5, surfaceTerrainSampler(0, 0));
+  if (animateCam) {
+    camera.position.set(0, groundY + FIRST_PERSON_EYE_HEIGHT_M, 0);
+    state.fpYaw = 0;
+    state.fpPitch = -0.05;
+    state.altitudeM = FIRST_PERSON_EYE_HEIGHT_M;
+    updateFirstPersonLookTarget();
+  }
+}
+
+function updateFirstPersonLookTarget() {
+  const dir = new THREE.Vector3(
+    -Math.sin(state.fpYaw) * Math.cos(state.fpPitch),
+    Math.sin(state.fpPitch),
+    -Math.cos(state.fpYaw) * Math.cos(state.fpPitch)
+  );
+  controls.target.copy(camera.position).add(dir);
+  camera.lookAt(controls.target);
+}
+
+/* ── Scale Transitions, First-Person 6'1", & Seamless Free-Fly ────── */
 
 function regenerateUniverse() {
   state.overview = generateUniverseOverview(state.config, state.names);
@@ -698,7 +827,7 @@ function transitionToTier(tierId) {
     if (!state.selectedWorld || state.selectedWorld.starSystemId !== state.selectedStarSystem.id) {
       state.selectedWorld = state.starSystem.planets[0];
     }
-  } else if (tierId === "world" && state.selectedWorld) {
+  } else if ((tierId === "world" || tierId === "surface") && state.selectedWorld) {
     state.world = generateWorldDetail(state.selectedWorld, state.config, state.names);
   }
   state.activeTier = tierId;
@@ -706,9 +835,12 @@ function transitionToTier(tierId) {
 }
 
 function stepUpTier() {
-  const order = ["overview", "quadrant", "galaxy", "star-system", "world"];
+  const order = ["overview", "quadrant", "galaxy", "star-system", "world", "surface"];
   const idx = order.indexOf(state.activeTier);
-  if (idx > 0) transitionToTier(order[idx - 1]);
+  if (idx > 0) {
+    if (state.activeTier === "surface" && state.navMode === "first-person") setNavMode("orbit");
+    transitionToTier(order[idx - 1]);
+  }
 }
 
 function quickTravelSelected() {
@@ -716,17 +848,20 @@ function quickTravelSelected() {
   else if (state.activeTier === "quadrant") transitionToTier("galaxy");
   else if (state.activeTier === "galaxy") transitionToTier("star-system");
   else if (state.activeTier === "star-system") transitionToTier("world");
-  else showToast("Already at planetary surface LOD");
+  else if (state.activeTier === "world") enterFirstPersonSurface();
+  else showToast("Already standing on planetary terrain (6'1\" eye height)");
 }
 
-/* ── Playable Build / Test Mode (Excluded from Export) ────────────── */
+function setNavMode(mode) {
+  state.navMode = mode;
+  state.playMode = mode !== "orbit";
+  controls.enabled = mode === "orbit";
 
-function togglePlayMode(forceState = null) {
-  const next = forceState !== null ? Boolean(forceState) : !state.playMode;
-  state.playMode = next;
-  $("btn-play").classList.toggle("play-active", next);
-  $("btn-play").textContent = next ? "PLAYING (TEST)" : "PLAY MODE";
-  $("play-hud").classList.toggle("visible", next);
+  $("btn-play").classList.toggle("play-active", mode === "free-fly");
+  $("btn-play").textContent = mode === "free-fly" ? "FREE-FLY ON" : "FREE-FLY";
+  $("btn-walk-fp").classList.toggle("play-active", mode === "first-person");
+  $("play-hud").classList.toggle("visible", state.playMode);
+  $("touch-pad").classList.toggle("visible", state.playMode);
 
   if (testModeGroup) {
     disposeGroup(testModeGroup);
@@ -734,32 +869,35 @@ function togglePlayMode(forceState = null) {
     testModeGroup = null;
   }
 
-  if (next) {
+  if (mode === "first-person") {
+    $("play-mode-badge").textContent = `● FIRST-PERSON GROUND — ${FIRST_PERSON_EYE_HEIGHT_LABEL}`;
+    $("btn-toggle-fp-fly").textContent = "LIFT OFF (FREE-FLY)";
+    showToast(`First-Person Surface Mode active (${FIRST_PERSON_EYE_HEIGHT_LABEL} eye height)`);
+  } else if (mode === "free-fly") {
+    $("play-mode-badge").textContent = "● SEAMLESS FREE-FLY (SURFACE -> SPACE -> GALAXIES)";
+    $("btn-toggle-fp-fly").textContent = "LAND (6'1\" WALK)";
+    // Lightweight visual craft indicator (100% excluded from exports)
     testModeGroup = new THREE.Group();
     testModeGroup.name = "__VUE_TEST_MODE_PROP__";
-    // Sleek lightweight test spacecraft prop
-    const hull = new THREE.Mesh(
-      new THREE.ConeGeometry(0.24, 0.9, 6),
-      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.6, roughness: 0.3 })
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.18, 0.22, 24),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.45, side: THREE.DoubleSide })
     );
-    hull.rotation.x = Math.PI * 0.5;
-    const wing = new THREE.Mesh(
-      new THREE.BoxGeometry(0.95, 0.05, 0.28),
-      new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0c4a6e, metalness: 0.5, roughness: 0.35 })
-    );
-    wing.position.z = -0.1;
-    const thruster = new THREE.Mesh(
-      new THREE.SphereGeometry(0.11, 10, 8),
-      new THREE.MeshBasicMaterial({ color: 0x4ade80 })
-    );
-    thruster.position.z = -0.48;
-    testModeGroup.add(hull, wing, thruster);
-    testModeGroup.position.copy(camera.position).add(new THREE.Vector3(0, -0.8, -3.5));
+    testModeGroup.add(ring);
     scene.add(testModeGroup);
-    showToast("Playable Test Mode active — test craft is excluded from all exports");
+    showToast("Seamless Free-Fly active — fly freely from terrain through space & galaxies");
   } else {
-    showToast("Exited Playable Test Mode — test props disposed");
+    showToast("Returned to Orbit Camera");
   }
+}
+
+function enterFirstPersonSurface() {
+  if (state.activeTier !== "surface") {
+    state.world = generateWorldDetail(state.selectedWorld || state.world, state.config, state.names);
+    state.activeTier = "surface";
+    rebuildActiveScene(true);
+  }
+  setNavMode("first-person");
 }
 
 /* ── HUD & Breadcrumbs ────────────────────────────────────────────── */
@@ -781,25 +919,20 @@ function updateViewportHud() {
   } else if (state.activeTier === "star-system") {
     $("hud-title").textContent = `${state.starSystem.name} System`;
     $("hud-sub").textContent = `Class ${state.starSystem.star.spectralClass} (${state.starSystem.star.temperatureK} K) · ${state.starSystem.planets.length} Worlds`;
-  } else {
+  } else if (state.activeTier === "world") {
     $("hud-title").textContent = state.world.name;
     $("hud-sub").textContent = `${state.world.worldStyle.toUpperCase()} · g=${state.world.gravityMs2} m/s² · ${state.world.atmosphere.pressureAtm} atm`;
+  } else {
+    $("hud-title").textContent = `${state.world.name} — Terrain Surface`;
+    $("hud-sub").textContent = `Eye Height: ${FIRST_PERSON_EYE_HEIGHT_LABEL} · ${state.world.worldStyle.toUpperCase()} · ${state.world.atmosphere.composition}`;
   }
 
-  // Breadcrumbs
   const crumbs = [{ tier: "overview", label: "Universe" }];
-  if (state.activeTier !== "overview" && state.selectedCell) {
-    crumbs.push({ tier: "quadrant", label: state.selectedCell.quadrantCode });
-  }
-  if (["galaxy", "star-system", "world"].includes(state.activeTier) && state.selectedGalaxy) {
-    crumbs.push({ tier: "galaxy", label: state.selectedGalaxy.name });
-  }
-  if (["star-system", "world"].includes(state.activeTier) && state.selectedStarSystem) {
-    crumbs.push({ tier: "star-system", label: state.selectedStarSystem.name });
-  }
-  if (state.activeTier === "world" && state.selectedWorld) {
-    crumbs.push({ tier: "world", label: state.selectedWorld.name });
-  }
+  if (state.activeTier !== "overview" && state.selectedCell) crumbs.push({ tier: "quadrant", label: state.selectedCell.quadrantCode });
+  if (["galaxy", "star-system", "world", "surface"].includes(state.activeTier) && state.selectedGalaxy) crumbs.push({ tier: "galaxy", label: state.selectedGalaxy.name });
+  if (["star-system", "world", "surface"].includes(state.activeTier) && state.selectedStarSystem) crumbs.push({ tier: "star-system", label: state.selectedStarSystem.name });
+  if (["world", "surface"].includes(state.activeTier) && state.selectedWorld) crumbs.push({ tier: "world", label: state.selectedWorld.name });
+  if (state.activeTier === "surface") crumbs.push({ tier: "surface", label: "Terrain (6'1\")" });
 
   breadcrumbsEl.innerHTML = crumbs.map((c, idx) => {
     const isLast = idx === crumbs.length - 1;
@@ -808,12 +941,14 @@ function updateViewportHud() {
   }).join("");
 
   breadcrumbsEl.querySelectorAll("[data-crumb]").forEach((btn) => {
-    btn.addEventListener("click", () => transitionToTier(btn.dataset.crumb));
+    btn.addEventListener("click", () => {
+      if (btn.dataset.crumb === "surface") enterFirstPersonSurface();
+      else {
+        if (state.navMode === "first-person") setNavMode("orbit");
+        transitionToTier(btn.dataset.crumb);
+      }
+    });
   });
-}
-
-function escapeHtml(s) {
-  return String(s ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
 }
 
 /* ── Dynamic Side Inspector Rendering (All 8 Rail Tabs) ───────────── */
@@ -835,9 +970,13 @@ function currentSelectionInfo() {
     const p = state.selectedWorld;
     return { id: p.id, title: p.name, name: p.name, k1: "Style", v1: p.worldStyle, k2: "Orbit", v2: `${p.orbitAU} AU`, nextLabel: "APPROACH WORLD LOD" };
   }
+  if (state.activeTier === "world" && state.world) {
+    const w = state.world;
+    return { id: w.id, title: w.name, name: w.name, k1: "Gravity", v1: `${w.gravityMs2} m/s²`, k2: "Circumf.", v2: `${w.circumferenceKm.toLocaleString()} km`, nextLabel: "LAND & WALK (6'1\")" };
+  }
   if (state.world) {
     const w = state.world;
-    return { id: w.id, title: w.name, name: w.name, k1: "Gravity", v1: `${w.gravityMs2} m/s²`, k2: "Circumf.", v2: `${w.circumferenceKm.toLocaleString()} km`, nextLabel: null };
+    return { id: w.id, title: `${w.name} Surface`, name: w.name, k1: "Eye Height", v1: FIRST_PERSON_EYE_HEIGHT_LABEL, k2: "Gravity", v2: `${w.gravityMs2} m/s²`, nextLabel: null };
   }
   return { id: "", title: "None", name: "", k1: "Depth", v1: "-", k2: "Objects", v2: "-", nextLabel: null };
 }
@@ -865,11 +1004,18 @@ function renderInspector() {
             <div class="scale-card-sub">${escapeHtml(state.selectedCell?.quadrantCode || "Q2-17")}<br>Galaxy Cluster Region</div>
           </div>
         </button>
-        <button class="scale-card ${["galaxy","star-system","world"].includes(state.activeTier) ? "active" : ""}" data-tier="galaxy">
+        <button class="scale-card ${["galaxy","star-system"].includes(state.activeTier) ? "active" : ""}" data-tier="galaxy">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><ellipse cx="12" cy="12" rx="9" ry="4" transform="rotate(-28 12 12)"/></svg>
           <div>
-            <div class="scale-card-title">GALAXY</div>
-            <div class="scale-card-sub">Isolate Galaxy<br>Solar System &amp; World View</div>
+            <div class="scale-card-title">GALAXY &amp; STARS</div>
+            <div class="scale-card-sub">Isolate Galaxy<br>Solar System View</div>
+          </div>
+        </button>
+        <button class="scale-card ${["world","surface"].includes(state.activeTier) ? "active" : ""}" data-tier="surface">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 15c4-3 8-2 11 0s5 1 7-1"/></svg>
+          <div>
+            <div class="scale-card-title">WORLD &amp; TERRAIN</div>
+            <div class="scale-card-sub">Walkable Surface (6'1")<br>First-Person &amp; Free-Fly</div>
           </div>
         </button>
       </div>
@@ -943,7 +1089,13 @@ function renderInspector() {
       </div>
     `;
 
-    inspectorEl.querySelectorAll("[data-tier]").forEach((b) => b.addEventListener("click", () => transitionToTier(b.dataset.tier)));
+    inspectorEl.querySelectorAll("[data-tier]").forEach((b) => b.addEventListener("click", () => {
+      if (b.dataset.tier === "surface") enterFirstPersonSurface();
+      else {
+        if (state.navMode === "first-person") setNavMode("orbit");
+        transitionToTier(b.dataset.tier);
+      }
+    }));
     $("inp-lod-bias").addEventListener("change", (e) => { setLodBias(cfg, e.target.value); rebuildActiveScene(false); });
     $("inp-max-dist").addEventListener("change", (e) => { cfg.lod.maxDetailDistanceLy = parseInt(e.target.value, 10) || 1000000; });
     $("inp-min-dist").addEventListener("change", (e) => { cfg.lod.minDetailDistanceLy = parseInt(e.target.value, 10) || 1000; });
@@ -1134,7 +1286,8 @@ function renderInspector() {
       <div class="insp-header"><span>BUILD &amp; EXPORT TOOLS</span></div>
       <div class="insp-section">
         <div class="insp-sec-title">PLAYABLE VERIFICATION</div>
-        <button class="full-btn accent" id="tool-play">${state.playMode ? "EXIT PLAYABLE TEST MODE" : "▶ LAUNCH PLAYABLE TEST MODE"}</button>
+        <button class="full-btn accent" id="tool-walk">🚶 WALK TERRAIN (6'1")</button>
+        <button class="full-btn" id="tool-play">${state.navMode === "free-fly" ? "EXIT FREE-FLY" : "✈ LAUNCH SEAMLESS FREE-FLY"}</button>
       </div>
       <div class="insp-section">
         <div class="insp-sec-title">CLEAN PORTABLE EXPORTS</div>
@@ -1144,7 +1297,8 @@ function renderInspector() {
         <button class="full-btn accent" id="tool-exp-zip">Download Full Engine Bundle (.zip)</button>
       </div>
     `;
-    $("tool-play").addEventListener("click", () => { togglePlayMode(); renderInspector(); });
+    $("tool-walk").addEventListener("click", () => enterFirstPersonSurface());
+    $("tool-play").addEventListener("click", () => { setNavMode(state.navMode === "free-fly" ? "orbit" : "free-fly"); renderInspector(); });
     $("tool-exp-json").addEventListener("click", downloadManifest);
     $("tool-exp-usda").addEventListener("click", downloadOpenUSD);
     $("tool-exp-glb").addEventListener("click", downloadGLB);
@@ -1152,10 +1306,10 @@ function renderInspector() {
     return;
   }
 
-  // Preferences
   inspectorEl.innerHTML = `
     <div class="insp-header"><span>PREFERENCES</span></div>
     <div class="insp-section">
+      <div class="info-kv"><span>First-Person Height:</span><b>${FIRST_PERSON_EYE_HEIGHT_LABEL}</b></div>
       <label class="toggle-row"><span>Show Volumetric Grid</span><input type="checkbox" id="pref-grid" ${state.showGrid ? "checked" : ""}></label>
       <label class="toggle-row"><span>Auto-Rotate Viewport</span><input type="checkbox" id="pref-rot" ${state.autoRotate ? "checked" : ""}></label>
       <button class="full-btn" id="pref-reset">RESET ENGINE DEFAULTS</button>
@@ -1169,6 +1323,7 @@ function renderInspector() {
   $("pref-reset").addEventListener("click", () => {
     state.config = createGlobalConfig();
     state.names.clearAll();
+    setNavMode("orbit");
     state.activeTier = "overview";
     regenerateUniverse();
     showToast("Engine defaults restored");
@@ -1198,3 +1353,556 @@ function getExportSnapshot() {
     selectedGalaxy: state.selectedGalaxy,
     selectedStarSystem: state.selectedStarSystem,
     selectedWorld: state.selectedWorld,
+    quadrant: state.quadrant,
+    galaxy: state.galaxy,
+    starSystem: state.starSystem,
+    world: state.world
+  };
+}
+
+function triggerDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function slugProject() {
+  return (state.config.projectName || "default-universe").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "universe";
+}
+
+function downloadManifest() {
+  const manifest = buildUniverseManifest(getExportSnapshot());
+  const json = JSON.stringify(manifest, null, 2);
+  triggerDownload(new Blob([json], { type: "application/json" }), `${slugProject()}.vue.json`);
+  showToast("Exported clean .vue.json manifest");
+}
+
+function downloadOpenUSD() {
+  const usda = exportOpenUSD(getExportSnapshot());
+  triggerDownload(new Blob([usda], { type: "text/plain" }), `${slugProject()}.usda`);
+  showToast("Exported OpenUSD (.usda) scene hierarchy");
+}
+
+function downloadGLB() {
+  const segs = Math.min(64, state.config.lod.planetSegments || 48);
+  const glb = exportGLB(state.world || state.selectedWorld, segs);
+  triggerDownload(new Blob([glb], { type: "model/gltf-binary" }), `${slugProject()}-world.glb`);
+  showToast("Exported procedural world .glb mesh");
+}
+
+async function downloadFullZip() {
+  if (typeof window.JSZip !== "function") {
+    downloadManifest();
+    return;
+  }
+  const zip = new window.JSZip();
+  const slug = slugProject();
+  const snap = getExportSnapshot();
+  zip.file(`${slug}.vue.json`, JSON.stringify(buildUniverseManifest(snap), null, 2));
+  zip.file(`${slug}.usda`, exportOpenUSD(snap));
+  zip.file(`${slug}-world.glb`, exportGLB(state.world || state.selectedWorld, 40));
+  const importers = generateEngineImporters(state.config.projectName);
+  for (const [path, code] of Object.entries(importers)) {
+    zip.file(path, code);
+  }
+  const blob = await zip.generateAsync({ type: "blob" });
+  triggerDownload(blob, `${slug}-engine-export.zip`);
+  showToast("Downloaded complete clean export bundle (.zip)");
+}
+
+function saveProjectLocal() {
+  const manifest = buildUniverseManifest(getExportSnapshot());
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(manifest)); } catch (_) {}
+  downloadManifest();
+}
+
+function loadProjectFromFile(file) {
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const data = JSON.parse(String(reader.result || "{}"));
+      if (data.globals) {
+        state.config = createGlobalConfig({
+          projectName: data.projectName || "Loaded Universe",
+          ...data.globals
+        });
+      }
+      if (data.customNames) state.names.load(data.customNames);
+      regenerateUniverse();
+      showToast(`Loaded project: ${state.config.projectName}`);
+    } catch (_) {
+      showToast("Invalid .vue.json file");
+    }
+  };
+  reader.readAsText(file);
+}
+
+/* ── Raycasting & First-Person / Free-Fly Look Drag ───────────────── */
+
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+
+function hitTest(clientX, clientY) {
+  const rect = canvas.getBoundingClientRect();
+  pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+  const hits = raycaster.intersectObjects(pickables, false);
+  return hits.length > 0 ? hits[0].object : null;
+}
+
+canvas.addEventListener("pointerdown", (e) => {
+  if (state.navMode !== "orbit") {
+    fpDragging = true;
+    fpLastX = e.clientX;
+    fpLastY = e.clientY;
+  }
+});
+window.addEventListener("pointerup", () => { fpDragging = false; });
+
+canvas.addEventListener("pointermove", (e) => {
+  if (state.navMode !== "orbit" && fpDragging) {
+    const dx = e.clientX - fpLastX;
+    const dy = e.clientY - fpLastY;
+    fpLastX = e.clientX;
+    fpLastY = e.clientY;
+    state.fpYaw -= dx * 0.0045;
+    state.fpPitch = Math.max(-1.42, Math.min(1.42, state.fpPitch - dy * 0.0045));
+    updateFirstPersonLookTarget();
+    return;
+  }
+  if (state.navMode !== "orbit") return;
+
+  const hit = hitTest(e.clientX, e.clientY);
+  if (hit && hit.userData?.entity) {
+    const ent = hit.userData.entity;
+    const label = ent.name || ent.displayCode || ent.id;
+    const sub = hit.userData.pickType === "cell"
+      ? `${ent.displayCode} · ${ent.objectCount} objects (double-click to enter)`
+      : hit.userData.pickType === "galaxy"
+        ? `${ent.type} · ${ent.diameterKly} kly (double-click to isolate)`
+        : hit.userData.pickType === "star-system"
+          ? `Class ${ent.spectralClass} · ${ent.planetCount} planets (double-click)`
+          : hit.userData.pickType === "surface"
+            ? `${ent.worldStyle} · double-click to land & walk (6'1")`
+            : `${ent.worldStyle} · ${ent.orbitAU} AU (double-click to orbit)`;
+    hoverTip.innerHTML = `<div>${escapeHtml(label)}</div><div class="tip-sub">${escapeHtml(sub)}</div>`;
+    hoverTip.style.display = "block";
+    hoverTip.style.left = `${e.offsetX + 14}px`;
+    hoverTip.style.top = `${e.offsetY - 12}px`;
+  } else {
+    hoverTip.style.display = "none";
+  }
+});
+
+canvas.addEventListener("click", (e) => {
+  if (state.navMode !== "orbit") return;
+  const hit = hitTest(e.clientX, e.clientY);
+  if (!hit || !hit.userData?.entity) return;
+  const { pickType, entity } = hit.userData;
+  if (pickType === "cell") {
+    state.selectedCell = entity;
+    if (highlightMeshRef) highlightMeshRef.position.set(entity.pos[0] * 10, entity.pos[1] * 10, entity.pos[2] * 10);
+  } else if (pickType === "galaxy") state.selectedGalaxy = entity;
+  else if (pickType === "star-system") state.selectedStarSystem = entity;
+  else if (pickType === "world") state.selectedWorld = entity;
+  renderInspector();
+});
+
+canvas.addEventListener("dblclick", (e) => {
+  if (state.navMode !== "orbit") return;
+  const hit = hitTest(e.clientX, e.clientY);
+  if (!hit || !hit.userData?.entity) return;
+  const { pickType, entity } = hit.userData;
+  if (pickType === "cell") { state.selectedCell = entity; transitionToTier("quadrant"); }
+  else if (pickType === "galaxy") { state.selectedGalaxy = entity; transitionToTier("galaxy"); }
+  else if (pickType === "star-system") { state.selectedStarSystem = entity; transitionToTier("star-system"); }
+  else if (pickType === "world") { state.selectedWorld = entity; transitionToTier("world"); }
+  else if (pickType === "surface") enterFirstPersonSurface();
+});
+
+/* ── UI & Touch Pad Wire-Up ───────────────────────────────────────── */
+
+document.querySelectorAll(".rail-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".rail-btn").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    state.activeRailTab = btn.dataset.tab;
+    renderInspector();
+  });
+});
+
+document.querySelectorAll("#touch-pad [data-key]").forEach((btn) => {
+  const code = btn.dataset.key;
+  const down = (e) => { e.preventDefault(); keysPressed.add(code); };
+  const up = (e) => { e.preventDefault(); keysPressed.delete(code); };
+  btn.addEventListener("pointerdown", down);
+  btn.addEventListener("pointerup", up);
+  btn.addEventListener("pointercancel", up);
+  btn.addEventListener("pointerleave", up);
+});
+
+$("project-select").addEventListener("change", (e) => {
+  if (e.target.value === "New Custom Project") {
+    const custom = prompt("New Project Name:", "My Visible Universe");
+    if (custom && custom.trim()) {
+      const opt = document.createElement("option");
+      opt.value = custom.trim();
+      opt.textContent = `Project: ${custom.trim()}`;
+      e.target.insertBefore(opt, e.target.lastElementChild);
+      e.target.value = custom.trim();
+      state.config.projectName = custom.trim();
+      state.config.universe.seed = randomSeedString();
+      regenerateUniverse();
+    } else {
+      e.target.value = state.config.projectName;
+    }
+  } else {
+    state.config.projectName = e.target.value;
+    showToast(`Switched to ${state.config.projectName}`);
+  }
+});
+
+$("btn-save").addEventListener("click", saveProjectLocal);
+$("btn-load").addEventListener("click", () => $("file-load-input").click());
+$("file-load-input").addEventListener("change", (e) => {
+  if (e.target.files?.[0]) loadProjectFromFile(e.target.files[0]);
+  e.target.value = "";
+});
+$("btn-walk-fp").addEventListener("click", () => {
+  if (state.navMode === "first-person") setNavMode("orbit");
+  else enterFirstPersonSurface();
+});
+$("btn-play").addEventListener("click", () => {
+  setNavMode(state.navMode === "free-fly" ? "orbit" : "free-fly");
+});
+$("btn-toggle-fp-fly").addEventListener("click", () => {
+  if (state.navMode === "first-person") setNavMode("free-fly");
+  else enterFirstPersonSurface();
+});
+$("btn-exit-play").addEventListener("click", () => setNavMode("orbit"));
+$("play-speed-slider").addEventListener("input", (e) => {
+  state.playSpeed = parseFloat(e.target.value);
+  $("play-speed-val").textContent = `${state.playSpeed.toFixed(1)}×`;
+});
+$("btn-export").addEventListener("click", () => $("modal-export").classList.add("open"));
+$("btn-settings").addEventListener("click", () => document.querySelector('.rail-btn[data-tab="preferences"]')?.click());
+$("btn-docs").addEventListener("click", () => $("modal-docs").classList.add("open"));
+$("btn-help").addEventListener("click", () => $("modal-docs").classList.add("open"));
+
+document.querySelectorAll("[data-close]").forEach((btn) => {
+  btn.addEventListener("click", () => $(btn.dataset.close).classList.remove("open"));
+});
+document.querySelectorAll(".modal-backdrop").forEach((m) => {
+  m.addEventListener("click", (e) => { if (e.target === m) m.classList.remove("open"); });
+});
+
+$("exp-json").addEventListener("click", downloadManifest);
+$("exp-usda").addEventListener("click", downloadOpenUSD);
+$("exp-glb").addEventListener("click", downloadGLB);
+$("exp-zip").addEventListener("click", downloadFullZip);
+
+$("cam-mode").addEventListener("change", (e) => {
+  setNavMode("orbit");
+  const m = e.target.value;
+  if (m === "top") flyCameraTo([0, 28, 0.01], [0, 0, 0]);
+  else if (m === "side") flyCameraTo([28, 0.5, 0], [0, 0, 0]);
+  else if (m === "iso") flyCameraTo([20, 20, 20], [0, 0, 0]);
+  else flyCameraTo([17.5, 12.5, 21.5], [0, 0, 0]);
+});
+
+$("btn-toggle-grid").addEventListener("click", (e) => {
+  state.showGrid = !state.showGrid;
+  e.currentTarget.classList.toggle("active", state.showGrid);
+  if (gridLinesRef) gridLinesRef.visible = state.showGrid;
+});
+$("btn-toggle-wire").addEventListener("click", (e) => {
+  state.showWireframe = !state.showWireframe;
+  e.currentTarget.classList.toggle("active", state.showWireframe);
+  rebuildActiveScene(false);
+});
+$("btn-toggle-dust").addEventListener("click", (e) => {
+  state.showDust = !state.showDust;
+  e.currentTarget.classList.toggle("active", state.showDust);
+  if (dustGroupRef) dustGroupRef.visible = state.showDust;
+});
+
+document.querySelectorAll(".rtool-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".rtool-btn").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    const tool = btn.dataset.tool;
+    state.activeTool = tool;
+    if (tool === "focus") flyCameraTo([camera.position.x * 0.72, camera.position.y * 0.72, camera.position.z * 0.72], [0, 0, 0], 450);
+    else if (tool === "zoom") flyCameraTo([camera.position.x * 0.58, camera.position.y * 0.58, camera.position.z * 0.58], controls.target.toArray(), 400);
+    else if (tool === "pan") { controls.mouseButtons.LEFT = THREE.MOUSE.PAN; showToast("Left-drag set to Pan"); }
+    else if (tool === "rotate") { controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE; state.autoRotate = !state.autoRotate; showToast(state.autoRotate ? "Auto-Rotate ON" : "Auto-Rotate OFF"); }
+    if (tool !== "pan") controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
+  });
+});
+
+$("btn-reset-view").addEventListener("click", () => {
+  state.autoRotate = false;
+  setNavMode("orbit");
+  if (state.activeTier === "surface") transitionToTier("world");
+  else flyCameraTo([17.5, 12.5, 21.5], [0, 0, 0]);
+});
+
+window.addEventListener("keydown", (e) => {
+  if (e.target && ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
+  keysPressed.add(e.code);
+  if (e.code === "KeyR") $("btn-reset-view").click();
+  if (e.code === "Escape") stepUpTier();
+});
+window.addEventListener("keyup", (e) => keysPressed.delete(e.code));
+
+/* ── Gamepad Polling Helper ───────────────────────────────────────── */
+
+function pollGamepad() {
+  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  for (const gp of pads) {
+    if (!gp || !gp.connected) continue;
+    const dz = (v) => (Math.abs(v) > 0.14 ? v : 0);
+    return {
+      connected: true,
+      id: gp.id.slice(0, 12),
+      moveX: dz(gp.axes[0] || 0),
+      moveZ: dz(gp.axes[1] || 0),
+      lookX: dz(gp.axes[2] || 0),
+      lookY: dz(gp.axes[3] || 0),
+      up: Boolean(gp.buttons[0]?.pressed || gp.buttons[7]?.pressed),
+      down: Boolean(gp.buttons[1]?.pressed || gp.buttons[6]?.pressed)
+    };
+  }
+  return { connected: false, id: "NONE", moveX: 0, moveZ: 0, lookX: 0, lookY: 0, up: false, down: false };
+}
+
+/* ── Live 3D XYZ Orientation Axis Gizmo ───────────────────────────── */
+
+function drawAxisGizmo() {
+  const w = gizmoCanvas.width;
+  const h = gizmoCanvas.height;
+  const cx = w * 0.5;
+  const cy = h * 0.5;
+  gizmoCtx.clearRect(0, 0, w, h);
+
+  const invQ = camera.quaternion.clone().invert();
+  const axes = [
+    { vec: new THREE.Vector3(1, 0, 0), label: "X", color: "#f87171" },
+    { vec: new THREE.Vector3(0, 1, 0), label: "Y", color: "#4ade80" },
+    { vec: new THREE.Vector3(0, 0, 1), label: "Z", color: "#38bdf8" }
+  ];
+  axes.forEach((a) => a.vec.applyQuaternion(invQ));
+  axes.sort((a, b) => a.vec.z - b.vec.z);
+
+  for (const a of axes) {
+    const ex = cx + a.vec.x * 40;
+    const ey = cy - a.vec.y * 40;
+    gizmoCtx.strokeStyle = a.color;
+    gizmoCtx.lineWidth = 2.4;
+    gizmoCtx.beginPath();
+    gizmoCtx.moveTo(cx, cy);
+    gizmoCtx.lineTo(ex, ey);
+    gizmoCtx.stroke();
+
+    gizmoCtx.fillStyle = a.color;
+    gizmoCtx.font = "bold 18px Inter, sans-serif";
+    gizmoCtx.textAlign = "center";
+    gizmoCtx.textBaseline = "middle";
+    gizmoCtx.fillText(a.label, cx + a.vec.x * 52, cy - a.vec.y * 52);
+  }
+}
+
+/* ── Resize & Main Render Loop ────────────────────────────────────── */
+
+function handleResize() {
+  const wrap = $("viewport-wrap");
+  const w = wrap.clientWidth;
+  const h = wrap.clientHeight;
+  camera.aspect = w / Math.max(1, h);
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h, false);
+}
+window.addEventListener("resize", handleResize);
+handleResize();
+
+let lastTime = performance.now();
+let fpsFrames = 0;
+let fpsAccum = 0;
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.05, (now - lastTime) / 1000);
+  lastTime = now;
+
+  if (camAnim && state.navMode === "orbit") {
+    const t = Math.min(1, (now - camAnim.startTime) / camAnim.duration);
+    const ease = 1 - Math.pow(1 - t, 3);
+    camera.position.lerpVectors(camAnim.startPos, camAnim.endPos, ease);
+    controls.target.lerpVectors(camAnim.startTarget, camAnim.endTarget, ease);
+    if (t >= 1) camAnim = null;
+  }
+
+  // First-Person Ground (6'1") & Seamless Free-Fly + Gamepad Controller
+  if (state.navMode !== "orbit") {
+    const gp = pollGamepad();
+    $("play-pad-val").textContent = gp.connected ? gp.id : "NONE";
+
+    if (gp.lookX || gp.lookY) {
+      state.fpYaw -= gp.lookX * 2.1 * dt;
+      state.fpPitch = Math.max(-1.42, Math.min(1.42, state.fpPitch - gp.lookY * 1.6 * dt));
+    }
+
+    const fwd = new THREE.Vector3(-Math.sin(state.fpYaw), 0, -Math.cos(state.fpYaw)).normalize();
+    const fwd3D = new THREE.Vector3(
+      -Math.sin(state.fpYaw) * Math.cos(state.fpPitch),
+      Math.sin(state.fpPitch),
+      -Math.cos(state.fpYaw) * Math.cos(state.fpPitch)
+    ).normalize();
+    const right = new THREE.Vector3(Math.cos(state.fpYaw), 0, -Math.sin(state.fpYaw)).normalize();
+
+    const moveF = (keysPressed.has("KeyW") || keysPressed.has("ArrowUp") ? 1 : 0)
+      - (keysPressed.has("KeyS") || keysPressed.has("ArrowDown") ? 1 : 0)
+      - gp.moveZ;
+    const moveR = (keysPressed.has("KeyD") || keysPressed.has("ArrowRight") ? 1 : 0)
+      - (keysPressed.has("KeyA") || keysPressed.has("ArrowLeft") ? 1 : 0)
+      + gp.moveX;
+    const moveU = (keysPressed.has("Space") || keysPressed.has("KeyE") || gp.up ? 1 : 0)
+      - (keysPressed.has("ShiftLeft") || keysPressed.has("ShiftRight") || keysPressed.has("KeyQ") || gp.down ? 1 : 0);
+
+    if (state.navMode === "first-person" && state.activeTier === "surface" && surfaceTerrainSampler) {
+      const walkSpeed = 6.5 * state.playSpeed * dt;
+      camera.position.addScaledVector(fwd, moveF * walkSpeed);
+      camera.position.addScaledVector(right, moveR * walkSpeed);
+      camera.position.x = Math.max(-110, Math.min(110, camera.position.x));
+      camera.position.z = Math.max(-110, Math.min(110, camera.position.z));
+
+      const seaM = state.world.water.hasOcean ? 0.0 : -999;
+      const groundY = Math.max(seaM, surfaceTerrainSampler(camera.position.x, camera.position.z));
+      const targetEyeY = groundY + FIRST_PERSON_EYE_HEIGHT_M;
+
+      if (moveU > 0 && state.fpOnGround) {
+        state.fpVelY = 5.4;
+        state.fpOnGround = false;
+      }
+      const g = state.world.gravityMs2 || 9.81;
+      state.fpVelY -= g * dt;
+      camera.position.y += state.fpVelY * dt;
+      if (camera.position.y <= targetEyeY) {
+        camera.position.y = targetEyeY;
+        state.fpVelY = 0;
+        state.fpOnGround = true;
+      }
+      state.altitudeM = Math.max(FIRST_PERSON_EYE_HEIGHT_M, camera.position.y - groundY);
+    } else {
+      // Seamless Free-Fly across Surface -> Atmosphere -> Space -> Star System -> Galaxy -> Universe
+      const flySpeed = 12.0 * state.playSpeed * dt;
+      camera.position.addScaledVector(fwd3D, moveF * flySpeed);
+      camera.position.addScaledVector(right, moveR * flySpeed);
+      camera.position.y += moveU * flySpeed;
+
+      if (state.activeTier === "surface" && surfaceTerrainSampler) {
+        const groundY = surfaceTerrainSampler(camera.position.x, camera.position.z);
+        state.altitudeM = Math.max(0, camera.position.y - groundY);
+        // Seamless lift-off transition from upper atmosphere into Planetary Orbit!
+        if (state.altitudeM > 85) {
+          state.activeTier = "world";
+          rebuildActiveScene(false);
+          camera.position.set(0, 6.2, 7.2);
+          showToast("Entered Planetary Orbit — keep flying to explore the Star System & Galaxy");
+        }
+      } else {
+        const distFromOrigin = camera.position.length();
+        state.altitudeM = distFromOrigin * 1000;
+        // Seamless space tier transitions when flying far out
+        if (distFromOrigin > 48 && state.activeTier !== "overview") {
+          const order = ["overview", "quadrant", "galaxy", "star-system", "world"];
+          const idx = order.indexOf(state.activeTier);
+          if (idx > 0) {
+            transitionToTier(order[idx - 1]);
+            camera.position.set(0, 8, 16);
+            showToast(`Entered ${order[idx - 1].toUpperCase()} scale`);
+          }
+        }
+      }
+    }
+
+    updateFirstPersonLookTarget();
+
+    if (testModeGroup) {
+      testModeGroup.position.copy(camera.position).addScaledVector(fwd3D, 3.2);
+      testModeGroup.quaternion.copy(camera.quaternion);
+    }
+
+    const gVal = (state.activeTier === "world" || state.activeTier === "surface") && state.world ? state.world.gravityMs2 : 0.0;
+    const pVal = (state.activeTier === "world" || state.activeTier === "surface") && state.world ? state.world.atmosphere.pressureAtm : 0.0;
+    $("play-grav-val").textContent = `${gVal.toFixed(2)} m/s²`;
+    $("play-pres-val").textContent = `${pVal.toFixed(2)} atm`;
+    $("play-alt-val").textContent = state.altitudeM < 1000 ? `${state.altitudeM.toFixed(2)} m` : `${(state.altitudeM / 1000).toFixed(1)} km`;
+    $("play-lod-val").textContent = state.liveLod.label;
+  } else {
+    controls.autoRotate = state.autoRotate;
+    controls.autoRotateSpeed = 0.85;
+    controls.update();
+  }
+
+  // Scene Animations
+  const timeScale = state.simPaused ? 0 : state.config.physics.orbitalTimeScale;
+  for (const ref of animatedRefs) {
+    if (ref.type === "spinY") {
+      ref.obj.rotation.y += ref.speed * dt * timeScale;
+    } else if (ref.type === "orbit") {
+      ref.phase += ref.speed * dt * timeScale;
+      ref.mesh.position.set(
+        Math.cos(ref.phase) * ref.orbitR,
+        Math.sin(ref.phase) * ref.orbitR * ref.tilt,
+        Math.sin(ref.phase) * ref.orbitR
+      );
+    }
+  }
+
+  // Live Auto-LOD & Auto-Tessellation Evaluation
+  if (state.activeTier === "surface") {
+    const altLod = computeAltitudeLOD(state.altitudeM, state.world?.radiusKm || 6371, state.config);
+    state.liveLod = { level: altLod.level, label: altLod.label, detailFactor: altLod.detailFactor, segments: altLod.segments };
+  } else {
+    const targetR = state.activeTier === "world" ? 4.5 : 10.0;
+    const dist = camera.position.distanceTo(controls.target);
+    const lodRes = computeAutoLOD(dist, targetR, state.config);
+    const tess = computeAutoTessellation(lodRes, targetR, state.config);
+    state.liveLod = { ...lodRes, segments: tess.segments };
+
+    if (state.activeTier === "world" && worldPlanetMesh && Math.abs(tess.segments - worldLastSegments) >= 8) {
+      worldLastSegments = tess.segments;
+      const nextGeo = buildWorldPlanetMesh(tess.segments);
+      worldPlanetMesh.geometry.dispose();
+      worldPlanetMesh.geometry = nextGeo;
+    }
+  }
+
+  renderer.render(scene, camera);
+  drawAxisGizmo();
+
+  fpsFrames++;
+  fpsAccum += dt;
+  if (fpsAccum >= 0.5) {
+    const fps = Math.round(fpsFrames / fpsAccum);
+    $("stat-fps").textContent = String(fps);
+    const memMb = performance.memory ? Math.round(performance.memory.usedJSHeapSize / (1024 * 1024)) : 48;
+    $("stat-mem").textContent = `${memMb} MB`;
+    const lodEl = $("info-lod-val");
+    if (lodEl) lodEl.textContent = state.liveLod.label;
+    fpsFrames = 0;
+    fpsAccum = 0;
+  }
+}
+
+/* ── Boot Starter Universe Immediately ────────────────────────────── */
+
+regenerateUniverse();
+requestAnimationFrame(animate);
