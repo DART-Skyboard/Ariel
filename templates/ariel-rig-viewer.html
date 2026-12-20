@@ -30,6 +30,14 @@ input[type=range]{width:100%;accent-color:var(--accent)}
 [hidden]{display:none!important}
 .grp{border-top:1px solid var(--line);padding-top:10px;display:flex;flex-direction:column;gap:8px}
 .presets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.presets button{padding:6px 4px;font-size:12px;font-weight:600}.presets button.on{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}.presets button:not(.on){background:var(--bg);color:var(--fg);border-color:var(--line)}
+.pills{display:flex;gap:6px;flex-wrap:wrap}.pills button{width:auto;flex:1 1 0;padding:7px 8px;font-size:13px;font-weight:600;background:var(--bg);color:var(--fg);border-color:var(--line)}.pills button.on{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+.tgl{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--fg);text-transform:none;letter-spacing:0;margin:0;cursor:pointer;padding:7px 9px;border:1px solid var(--line);border-radius:5px;background:var(--bg);user-select:none}
+.tgl input{width:18px;height:18px;accent-color:var(--accent);margin:0;flex:none}
+.tgl.on{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+#npcreadout{font:12px/1.5 "IBM Plex Mono",monospace;color:var(--fg);white-space:pre-wrap;background:var(--bg);border:1px solid var(--line);border-radius:5px;padding:6px 8px}
+#npcbadges{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+#npcbadges span{position:absolute;transform:translate(-50%,-100%);font:600 11px "IBM Plex Sans",system-ui,sans-serif;color:#eaf6ff;background:rgba(10,20,30,.72);border:1px solid rgba(88,180,214,.7);border-radius:10px;padding:2px 8px;white-space:nowrap}
+#stage canvas{touch-action:none}
 #emmabar{height:6px;border-radius:3px;background:var(--line);overflow:hidden}#emmabar>i{display:block;height:100%;width:0;background:var(--accent)}
 </style>
 <style>html{color-scheme:light dark}body{margin:0}</style>
@@ -39,7 +47,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=IBM+Plex+Sans:wght@400;600&display=swap">
 </head><body>
 <div class="app">
-  <div id="stage"><div id="bgmedia"></div><div id="hint">Loading Ariel ... One finger orbits. Two fingers: pinch to dolly, drag to pan. Right-drag pans on desktop.</div></div>
+  <div id="stage"><div id="bgmedia"></div><div id="npcbadges" hidden></div><div id="hint">Loading Ariel ... One finger orbits. Two fingers: pinch to dolly, drag to pan. Right-drag pans on desktop.</div></div>
   <div class="side">
     <h1>ARIEL RIG VIEWER</h1>
     <a href="/" style="font-size:12px;color:var(--accent)">&larr; radicaldeepscale.com</a>
@@ -48,7 +56,8 @@ input[type=range]{width:100%;accent-color:var(--accent)}
     <div class="grp" style="border-top:0;padding-top:0">
       <div class="row"><button id="loadgame" type="button" style="padding:11px 9px;font-size:15px">Load Ariel</button><button id="loademma" type="button" style="padding:11px 9px;font-size:15px">Load Emma</button></div>
       <div class="row"><button id="loadboth" type="button" style="padding:11px 9px;font-size:15px">Load both</button><button id="clearscene" class="alt" type="button" style="padding:11px 9px;font-size:15px">Clear scene</button></div>
-      <div class="note">Opens on Ariel. Load Ariel or Load Emma clears the stage and brings that pilot in the outfit the game starts them in, with the strand hair solver. Load both spaces them side by side.</div>
+      <div class="note">Opens on Ariel. Load Ariel or Load Emma clears the stage and brings that Articren in the outfit the game starts them in, with the strand hair solver. Load both spaces them side by side.</div>
+      <div id="selbox" hidden><label>Selected character (tap one in the viewport)</label><div id="selpills" class="pills" role="group" aria-label="Selected character"></div></div>
       <div class="row"><select id="bsel" aria-label="Skyboard template"><option value="B">Skyboard B</option><option value="A">Skyboard A</option><option value="C">Skyboard C (21 parts)</option><option value="R">Ariel's board</option></select><button id="boardtoggle" class="alt" type="button">Board: on</button></div>
       <div><label>Skyboard colours</label>
         <div class="row"><button id="shuffle" type="button">New colour scheme</button></div>
@@ -77,11 +86,23 @@ input[type=range]{width:100%;accent-color:var(--accent)}
       </div>
     </div>
     <div class="grp">
-      <div><label for="clip">Animation</label><select id="clip"><option>(loading)</option></select></div>
+      <div class="row" style="align-items:flex-end"><div style="flex:1 1 auto"><label for="clip">Animation</label><select id="clip"><option>(loading)</option></select></div><label class="tgl" id="applybothlbl" title="Apply animation choices to both characters"><input type="checkbox" id="applyboth">Apply to both</label></div>
+      <div class="note" id="animtarget">Animation controls the selected character.</div>
       <div class="note" id="clipnote"></div>
       <div class="row"><button id="play" class="alt">Pause</button><button id="rest" class="alt">Restart</button></div>
       <div><label for="speed">Speed <span id="speedv">1.0x</span></label><input id="speed" type="range" min="0.1" max="2" step="0.1" value="1"></div>
       <div><label for="scrub">Time <span id="timev">0.0 s</span></label><input id="scrub" type="range" min="0" max="1" step="0.001" value="0"></div>
+    </div>
+    <div class="grp" id="npcgrp">
+      <label>AI NPC sandbox</label>
+      <label class="tgl" id="npctglLbl"><input type="checkbox" id="npctoggle">AI NPC Mode</label>
+      <div id="npcctl" hidden style="display:flex;flex-direction:column;gap:8px">
+        <div><label for="npcscenario">Scenario</label><select id="npcscenario"><option value="free">Free Roam &amp; Social</option><option value="follow">Follow Leader</option><option value="crossing">Busy Crossing (Avoidance Test)</option><option value="converse">Converse</option></select></div>
+        <div class="row"><button id="npctrigger" type="button">Trigger Interaction</button><button id="npcdebug" class="alt" type="button" aria-pressed="false">Show AI Debug: off</button></div>
+        <div id="npcreadout" aria-live="off"></div>
+        <div class="note">Tap a character to select it (tap it again to poke it: it startles and steps back). Tap an empty spot on the grid to send the selected NPC there. In Follow Leader the selected character leads. Engine: engine/npc-ai (Reynolds steering, RVO-style reciprocal avoidance, capsule collision, utility AI + state machine), reusable in the game.</div>
+      </div>
+      <div class="note" id="npcnote">Turns the loaded characters into interactive AI NPCs that walk, avoid each other, greet and talk. If only one is loaded, both are loaded.</div>
     </div>
     <div class="grp">
       <label>Hair (the game's solver)</label>
@@ -283,6 +304,7 @@ const loader=new GLTFLoader();
 const parseGLB=buf=>new Promise((res,rej)=>loader.parse(buf,'',res,rej));
 const fetchBuf=async u=>{const r=await fetch(abs(u));if(!r.ok)throw new Error(u.split('/').pop()+' '+r.status);return r.arrayBuffer();};
 const readBuf=f=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=rej;r.readAsArrayBuffer(f)});
+let soloId='ariel';
 let CHAR=null, board=null, wantBoard=true, hair=null, hairMod=null, rawClips=[], rawAction=null, playing=true, mode='game', gameKey='skyboard';
 let charBuf=null, animBuf=null, hairBuf=null;
 const CHAR_DIR='characterassests/';
@@ -372,6 +394,7 @@ function syncClipUI(){ const a=curAction(); if(a) $('scrub').max=a.getClip().dur
 
 /* ---------- load ---------- */
 async function loadAll(src){
+  sandboxBeforeLoad();
   status('Loading Ariel, her animations, strand hair and skyboard ...');
   $('hint').textContent='Loading Ariel ...';
   if(typeof clearCastOnly==='function'&&cast.length) clearCastOnly();
@@ -395,6 +418,7 @@ async function loadAll(src){
   const notes=[Object.keys(CHAR.bones).length+' bones'];
   if(a){ const ag=await parseGLB(a); rawClips=ag.animations.slice(); K.buildActions(ag); notes.push(rawClips.length+' clips in the animation file, '+Object.keys(CHAR.actions).filter(k=>CHAR.actions[k]).length+' game states'); }
   else notes.push('no animation file');
+  CHAR._clips=rawClips.slice(); soloId='ariel';
   fillClips();
   if(h){
     try{
@@ -413,6 +437,7 @@ async function loadAll(src){
   status(notes.join('\n'));
   $('hint').textContent='One finger orbits. Two fingers: pinch to dolly, drag to pan. Right-drag pans on desktop.';
   window.__viewerReady=true;
+  sandboxAfterLoad();
 }
 
 
@@ -483,6 +508,7 @@ function playPreset(p){
   document.querySelectorAll('#emmapresets button').forEach(b=>b.classList.toggle('on',b.dataset.id===p.id));
 }
 async function loadEmma(){
+  sandboxBeforeLoad();
   const btn=$('loademma'), bar=$('emmabar'), fill=bar.firstElementChild; btn.disabled=true; btn.textContent='Loading Emma ...'; bar.hidden=false; fill.style.width='2%';
   const prog=(a,b)=>f=>{ fill.style.width=Math.round((a+(b-a)*f)*100)+'%'; };
   try{
@@ -504,6 +530,7 @@ async function loadEmma(){
     const ag=await parseGLB(a.buf); rawClips=ag.animations.slice(); K.buildActions(ag);
     notes.push(rawClips.length+' clips in the animation file, '+Object.keys(CHAR.actions).filter(k=>CHAR.actions[k]).length+' game states');
     const missing=[...new Set(Object.keys(CHAR.bones).length?[]:['no bones'])]; if(missing.length) notes.push(missing.join(', '));
+    CHAR._clips=rawClips.slice(); soloId='emma';
     fillClips();
     if(h){
       try{ let mod=await hairModule();
@@ -520,6 +547,7 @@ async function loadEmma(){
     playGame('idle'); $('clip').value='g:idle'; syncClipUI(); frameCam();
     fill.style.width='100%'; status(notes.join('\n')); $('hint').textContent='One finger orbits. Two fingers: pinch to dolly, drag to pan. Right-drag pans on desktop.'; window.__emmaReady=true; window.__viewerReady=true;
     btn.textContent='Reload Emma';
+    sandboxAfterLoad();
   }catch(e){ console.error(e); status('Emma failed to load: '+(e.message||e)); btn.textContent='Load Emma'; window.__emmaError=String(e&&e.message||e); }
   finally{ btn.disabled=false; setTimeout(()=>{ bar.hidden=true; fill.style.width='0'; },900); }
 }
@@ -541,7 +569,7 @@ function shelve(id){
   if(board){ if(board.parent) board.parent.remove(board); anchor.add(board); }
   else if(CHAR&&CHAR.root){ if(CHAR.root.parent) CHAR.root.parent.remove(CHAR.root); anchor.add(CHAR.root); }
   scene.add(anchor);
-  cast.push({id,CHAR,K,board,hair,anchor});
+  cast.push({id,CHAR,K,board,hair,anchor,clips:(CHAR&&CHAR._clips)||rawClips.slice()});
   CHAR=null; board=null; hair=null; window.CHAR=null; window.DART_HAIR=null;
 }
 function layoutCast(){
@@ -555,6 +583,7 @@ function layoutCast(){
   cast.forEach((p,i)=>{ const mid=(boxes[i].min.x+boxes[i].max.x)/2; p.anchor.position.x=(x+widths[i]/2)-mid; x+=widths[i]+gap; });
 }
 async function loadBoth(){
+  sandboxBeforeLoad();
   status('Loading Ariel and Emma ...');
   $('hint').textContent='Loading both ...';
   await loadAll();
@@ -567,13 +596,16 @@ async function loadBoth(){
   frameCam();
   status('Ariel and Emma, side by side, in the outfits the game starts them in. Strand hair is running on each.');
   $('hint').textContent='One finger orbits. Two fingers: pinch to dolly, drag to pan. Right-drag pans on desktop.';
+  sandboxAfterLoad();
 }
 function clearAll(){
+  sandboxBeforeLoad();
   if(cast.length) clearCastOnly();
   clearCharacterScene();
   rawClips=[];
   status('Scene cleared.');
   $('hint').textContent='Load Ariel, Emma, or both.';
+  sandboxAfterLoad();
 }
 
 /* ---------- UI ---------- */
@@ -659,6 +691,420 @@ $('shuffle').onclick=async()=>{
 $('prevscheme').onclick=()=>{ const s0=schemeHist.pop(); if(!s0) return; const d=JSON.parse(s0); STATE.boardConfig.partStyles=d.p; if(d.a) STATE.boardConfig.ariel=d.a; else delete STATE.boardConfig.ariel; applyScheme(); };
 $('resetscheme').onclick=()=>{ schemeHist.push(snapshotScheme()); STATE.boardConfig.partStyles={}; delete STATE.boardConfig.ariel; applyScheme(); };
 
+
+/* ======================= Selection stem, Apply-to-both, AI NPC sandbox =======================
+   Selection: each loaded character group (single character, or each member of the "Load both" cast)
+   can be picked by tapping it in the viewport or with the selection pills. A glowing ground ring and
+   a vertical stem with a beacon mark the selected group and follow it every frame.
+   Animation controls act on the selected character, or on both when "Apply to both" is on.
+   AI NPC Mode drives the groups with the shared engine/npc-ai module (plain ES module, no Three.js
+   dependency) so the same NPC architecture can be reused in Journey of the Skyboard. */
+const SB={sel:null,applyBoth:false,npc:false,debug:false,NPC:null,world:null,slots:new Map(),saved:null,
+  pendingBoth:false,rings:new Map(),badges:new Map(),readT:0,marker:null,loadingBoth:false};
+const HINT_DEFAULT='One finger orbits. Two fingers: pinch to dolly, drag to pan. Right-drag pans on desktop.';
+const HINT_NPC='AI NPC Mode: tap a character to select it (tap again to poke), tap the grid to send the selected NPC there. One finger orbits.';
+
+function sbSlots(){
+  if(cast.length) return cast.map(p=>({id:p.id,CHAR:p.CHAR,K:p.K,board:p.board,hair:p.hair,anchor:p.anchor,cast:true}));
+  if(CHAR&&CHAR.root&&CHAR.loaded) return [{id:soloId,CHAR,K,board,hair,anchor:(CHAR.mounted&&board)?board:(CHAR.root.parent===scene||!CHAR.root.parent?CHAR.root:CHAR.root),cast:false}];
+  return [];
+}
+const sbName=id=>id==='emma'?'Emma':id==='ariel'?'Ariel':(id?id[0].toUpperCase()+id.slice(1):'');
+function sbSlot(id){ return sbSlots().find(s=>s.id===id)||null; }
+function sbSelected(){ const L=sbSlots(); return L.find(s=>s.id===SB.sel)||L[0]||null; }
+
+/* ---------- selection stem ---------- */
+const stem=new THREE.Group(); stem.name='selection-stem'; stem.visible=false; scene.add(stem);
+const STEM_COL=0x5fd3ff;
+function noPick(o){ o.raycast=()=>{}; o.castShadow=false; o.receiveShadow=false; o.frustumCulled=false; return o; }
+{
+  const ringMat=new THREE.MeshBasicMaterial({color:STEM_COL,transparent:true,opacity:0.9,depthWrite:false,side:THREE.DoubleSide});
+  const ring=noPick(new THREE.Mesh(new THREE.RingGeometry(0.40,0.47,64),ringMat)); ring.rotation.x=-Math.PI/2; ring.position.y=0.012; stem.add(ring);
+  const glow=noPick(new THREE.Mesh(new THREE.RingGeometry(0.30,0.60,64),new THREE.MeshBasicMaterial({color:STEM_COL,transparent:true,opacity:0.18,depthWrite:false,side:THREE.DoubleSide,blending:THREE.AdditiveBlending})));
+  glow.rotation.x=-Math.PI/2; glow.position.y=0.010; stem.add(glow);
+  const line=noPick(new THREE.Mesh(new THREE.CylinderGeometry(0.012,0.012,2.25,10),new THREE.MeshBasicMaterial({color:STEM_COL,transparent:true,opacity:0.85,depthWrite:false})));
+  line.position.set(0.52,1.125,0); stem.add(line);
+  const beacon=noPick(new THREE.Mesh(new THREE.OctahedronGeometry(0.075,0),new THREE.MeshBasicMaterial({color:0xd8f6ff})));
+  beacon.position.set(0.52,2.32,0); stem.add(beacon); stem.userData.beacon=beacon;
+  const halo=noPick(new THREE.Mesh(new THREE.SphereGeometry(0.13,16,12),new THREE.MeshBasicMaterial({color:STEM_COL,transparent:true,opacity:0.28,depthWrite:false,blending:THREE.AdditiveBlending})));
+  halo.position.copy(beacon.position); stem.add(halo);
+  stem.userData.ring=ring;
+}
+const _sbBox=new THREE.Box3(), _sbV=new THREE.Vector3();
+function sbAnchorPos(slot,out){
+  const obj=slot.cast?slot.anchor:((slot.CHAR.mounted&&slot.board)?slot.board:slot.CHAR.root);
+  obj.getWorldPosition(out); return out;
+}
+function sbUpdateStem(){
+  const s=sbSelected();
+  if(!s||!s.CHAR||!s.CHAR.root){ stem.visible=false; return; }
+  stem.visible=true;
+  sbAnchorPos(s,stem.position); stem.position.y=0;
+  // mounted on the skyboard the character is ~0.49 units tall, standing she is 1.72 m: size the stem to her
+  const bb=new THREE.Box3().setFromObject(s.CHAR.root), hgt=bb.max.y-bb.min.y;
+  const k=Math.max(0.2,Math.min(1.3,(hgt>0.05?hgt:TARGET_STAND_HEIGHT)/TARGET_STAND_HEIGHT));
+  stem.scale.setScalar(k);
+  const b=stem.userData.beacon; b.rotation.y+=0.02;
+  const pulse=1+0.08*Math.sin(simT*3.0); stem.userData.ring.scale.set(pulse,pulse,1);
+}
+function sbRenderPills(){
+  const L=sbSlots(), box=$('selbox'), pills=$('selpills');
+  box.hidden=!L.length; pills.innerHTML='';
+  L.forEach(s=>{ const b=document.createElement('button'); b.type='button'; b.textContent=sbName(s.id); b.dataset.id=s.id;
+    b.classList.toggle('on',s.id===SB.sel); b.setAttribute('aria-pressed',s.id===SB.sel?'true':'false');
+    b.onclick=()=>sbSelect(s.id); pills.appendChild(b); });
+  const t=$('animtarget');
+  if(t) t.textContent=SB.npc?'AI NPC Mode is on: the NPCs choose their own animations. Turn it off to play animations manually.'
+    :(L.length>1?(SB.applyBoth?'Animation controls apply to both characters.':'Animation controls apply to '+(sbSelected()?sbName(sbSelected().id):'the selected character')+' only.'):'Animation controls the loaded character.');
+}
+function sbSelect(id){
+  const L=sbSlots(); if(!L.some(s=>s.id===id)) return;
+  if(SB.sel===id){ sbRenderPills(); return; }
+  SB.sel=id;
+  if(!SB.npc) sbMakePrimary(id);
+  if(SB.npc&&SB.world&&SB.world.scenario==='follow'){ NPC_setLeader(id); }
+  sbRenderPills(); sbUpdateStem();
+}
+function NPC_setLeader(id){
+  const w=SB.world; if(!w) return;
+  SB.NPC.setScenario(w,'follow',{leaderId:id});
+}
+// manual mode: the selected cast member becomes the primary CHAR so the clip list, scrub and hair controls follow it
+function sbMakePrimary(id){
+  if(!cast.length) return;
+  const p=cast.find(q=>q.id===id); if(!p||p.CHAR===CHAR) return;
+  CHAR=p.CHAR; K=p.K; board=p.board; hair=p.hair; window.CHAR=CHAR; window.DART_HAIR=hair;
+  rawClips=(p.clips||CHAR._clips||[]).slice(); rawAction=null;
+  mode=CHAR._sbMode||'game';
+  fillClips();
+  if(CHAR.state&&CHAR.actions&&CHAR.actions[CHAR.state]) $('clip').value='g:'+CHAR.state;
+  syncClipUI();
+  $('boardtoggle').textContent=(CHAR.mounted?'Board: on':'Board: off');
+}
+function sandboxBeforeLoad(){
+  if(SB.npc) sbNpcOff(true);
+  stem.visible=false;
+}
+function sandboxAfterLoad(){
+  const L=sbSlots();
+  if(!L.length){ SB.sel=null; }
+  else if(L.length===1) SB.sel=L[0].id;
+  else if(!L.some(s=>s.id===SB.sel)) SB.sel=(L.find(s=>s.id==='ariel')||L[0]).id;
+  if(L.length>1&&!SB.npc) sbMakePrimary(SB.sel);
+  sbRenderPills(); sbUpdateStem();
+  if(SB.pendingBoth&&L.length>1){ SB.pendingBoth=false; sbNpcOn(); }
+  else if(SB.pendingBoth){ SB.pendingBoth=false; }
+}
+
+/* ---------- tap vs drag picking ---------- */
+const sbRay=new THREE.Raycaster(), sbNdc=new THREE.Vector2(), sbFloor=new THREE.Plane(new THREE.Vector3(0,1,0),0);
+const sbPtrs=new Map(); let sbGesture=null;
+{
+  const el=renderer.domElement;
+  el.addEventListener('pointerdown',e=>{ sbPtrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if(sbPtrs.size===1) sbGesture={x:e.clientX,y:e.clientY,moved:false,multi:false,t:performance.now()}; else if(sbGesture) sbGesture.multi=true; });
+  el.addEventListener('pointermove',e=>{ const p=sbPtrs.get(e.pointerId); if(!p||!sbGesture) return; if(Math.hypot(e.clientX-sbGesture.x,e.clientY-sbGesture.y)>7) sbGesture.moved=true; });
+  el.addEventListener('pointercancel',e=>{ sbPtrs.delete(e.pointerId); sbGesture=null; });
+  el.addEventListener('pointerup',e=>{ sbPtrs.delete(e.pointerId); const g=sbGesture; if(sbPtrs.size===0) sbGesture=null;
+    if(!g||g.moved||g.multi||performance.now()-g.t>600) return;
+    if(Math.hypot(e.clientX-g.x,e.clientY-g.y)>7) return;
+    sbTap(e.clientX,e.clientY); });
+}
+function sbTap(cx,cy){
+  const L=sbSlots(); if(!L.length) return;
+  const r=renderer.domElement.getBoundingClientRect();
+  sbNdc.set(((cx-r.left)/r.width)*2-1, -((cy-r.top)/r.height)*2+1);
+  sbRay.setFromCamera(sbNdc,cam);
+  scene.updateMatrixWorld(true);
+  let best=null, bestD=Infinity;
+  for(const s of L){
+    const objs=[]; const roots=s.cast?[s.anchor]:[s.CHAR.root,s.board].filter(Boolean);
+    roots.forEach(root=>root.traverse(o=>{ if((o.isMesh||o.isSkinnedMesh)&&o.visible!==false&&o.userData.sbNoPick!==true) objs.push(o); }));
+    const hits=sbRay.intersectObjects(objs,false);
+    if(hits.length&&hits[0].distance<bestD){ bestD=hits[0].distance; best=s; }
+  }
+  if(best){
+    if(SB.npc&&SB.world&&SB.sel===best.id){ const a=SB.world.agents.find(q=>q.id===best.id); SB.NPC.poke(SB.world,best.id,a?{x:a.x+Math.sin(a.heading)*1.5,z:a.z+Math.cos(a.heading)*1.5}:null); }
+    sbSelect(best.id);
+    return;
+  }
+  if(SB.npc&&SB.world&&SB.sel){
+    const p=new THREE.Vector3();
+    if(sbRay.ray.intersectPlane(sbFloor,p)){ SB.NPC.sendTo(SB.world,SB.sel,p.x,p.z); sbShowMarker(p.x,p.z); }
+  }
+}
+function sbShowMarker(x,z){
+  if(!SB.marker){ SB.marker=noPick(new THREE.Mesh(new THREE.RingGeometry(0.10,0.16,32),new THREE.MeshBasicMaterial({color:0xffd166,transparent:true,opacity:0.95,depthWrite:false,side:THREE.DoubleSide})));
+    SB.marker.rotation.x=-Math.PI/2; scene.add(SB.marker); }
+  SB.marker.position.set(x,0.015,z); SB.marker.visible=true; SB.markerT=simT;
+}
+
+/* ---------- Apply to both ---------- */
+function sbAnimTargets(){
+  const L=sbSlots(); if(!L.length) return [];
+  if(SB.applyBoth&&L.length>1) return L;
+  const s=sbSelected(); return s?[s]:[];
+}
+function sbDismountFor(slot){
+  const C=slot.CHAR; if(!C.mounted) return;
+  if(C.root.parent) C.root.parent.remove(C.root);
+  (slot.cast?slot.anchor:scene).add(C.root); C.mounted=false;
+  C.root.position.set(0,0,0); C.root.rotation.set(0,0,0); C.root.scale.set(1,1,1);
+  if(slot.board) slot.board.visible=false;
+  const s=TARGET_STAND_HEIGHT/(C.rawHeight||TARGET_STAND_HEIGHT); C.root.scale.setScalar(s); C.root.updateMatrixWorld(true);
+  const b=new THREE.Box3().setFromObject(C.root); C.root.position.y+=-b.min.y;
+}
+function sbPlayGameOn(slot,k){
+  const C=slot.CHAR, KK=slot.K; if(!C||!C.mixer) return;
+  if(slot.rawAction){ try{slot.rawAction.stop();}catch(e){} slot.rawAction=null; }
+  if(k==='skyboard'){ if(C===CHAR) playGame(k); return; }
+  sbDismountFor(slot);
+  if(C._sbRaw){ try{ C.mixer.stopAllAction(); C._palmW=0; }catch(e){} C._sbRaw=false; }
+  KK.setCharState(k,{fade:0.25,force:true}); C._sbMode='game';
+  sbApplyPaused(slot);
+}
+function sbPlayRawOn(slot,name,loopOnce){
+  const C=slot.CHAR; if(!C||!C.mixer) return;
+  const clips=slot.cast?(cast.find(p=>p.id===slot.id)||{}).clips:(C._clips||rawClips);
+  const c=(clips||[]).find(q=>q.name===name); if(!c) return;
+  sbDismountFor(slot);
+  C.mixer.stopAllAction();
+  try{ C._palmW=0; const sk=C.skinnedMesh&&C.skinnedMesh.skeleton; if(sk) sk.pose(); }catch(e){}
+  const a=C.mixer.clipAction(c); a.reset();
+  if(loopOnce){ a.setLoop(THREE.LoopOnce,1); a.clampWhenFinished=true; } else a.setLoop(THREE.LoopRepeat,Infinity);
+  a.play(); slot.rawAction=a; if(C===CHAR) rawAction=a;
+  C._sbRaw=true; C._sbMode='raw'; C.state=null;
+  sbApplyPaused(slot);
+}
+function sbApplyPaused(slot){ const C=slot.CHAR; if(!C||!C.mixer) return; const ts=playing?(+$('speed').value):0; C.mixer.timeScale=ts; }
+function sbSyncPausedAll(){ sbSlots().forEach(s=>{ if(s.CHAR&&s.CHAR.mixer) s.CHAR.mixer.timeScale=playing?(+$('speed').value):0; }); }
+$('applyboth').onchange=e=>{ SB.applyBoth=e.target.checked; $('applybothlbl').classList.toggle('on',SB.applyBoth); sbRenderPills(); };
+
+// reroute the manual animation controls through the target set
+$('clip').onchange=e=>{
+  if(SB.npc) return;
+  const v=e.target.value, T=sbAnimTargets();
+  for(const s of T){
+    if(v.startsWith('g:')){ if(s.CHAR===CHAR&&!s.cast&&T.length===1){ playGame(v.slice(2)); s.CHAR._sbMode='game'; } else sbPlayGameOn(s,v.slice(2)); }
+    else { const c=rawClips[+v.slice(2)]; if(!c) continue;
+      if(s.CHAR===CHAR&&T.length===1&&!SB.applyBoth){ playRaw(+v.slice(2)); CHAR._sbMode='raw'; CHAR._sbRaw=true; }
+      else sbPlayRawOn(s,c.name,false); }
+  }
+  if(T.length>1||T.some(s=>s.cast)){ $('boardtoggle').textContent=(CHAR&&CHAR.mounted)?'Board: on':'Board: off'; }
+  syncClipUI();
+};
+document.querySelectorAll('#emmapresets').forEach(box=>{
+  box.addEventListener('click',ev=>{
+    const b=ev.target.closest('button'); if(!b||SB.npc) return;
+    const list=(emmaManifest&&emmaManifest.presets)||EMMA_DEFAULT_PRESETS; const p=list.find(q=>q.id===b.dataset.id); if(!p) return;
+    const T=sbAnimTargets();
+    ev.stopImmediatePropagation();
+    T.forEach(s=>{ if(s.CHAR===CHAR&&T.length===1) playPreset(p); else sbPlayRawOn(s,p.clip,p.loop==='once'); });
+    document.querySelectorAll('#emmapresets button').forEach(x=>x.classList.toggle('on',x.dataset.id===p.id));
+  },true);
+});
+$('play').onclick=()=>{ playing=!playing; $('play').textContent=playing?'Pause':'Play'; sbSyncPausedAll(); if(rawAction) rawAction.paused=!playing; };
+$('rest').onclick=()=>{
+  if(SB.npc) return;
+  sbAnimTargets().forEach(s=>{ const C=s.CHAR; if(!C||!C.mixer) return;
+    if(C===CHAR){ const a=curAction(); if(a){ a.reset().play(); } }
+    else { const acts=C.mixer._actions||[]; acts.forEach(a=>{ if(a.isRunning&&a.isRunning()) a.reset().play(); }); if(s.rawAction) s.rawAction.reset().play(); }
+  });
+};
+$('scrub').oninput=e=>{ if(SB.npc) return; const t=+e.target.value;
+  sbAnimTargets().forEach(s=>{ const C=s.CHAR; if(!C||!C.mixer) return;
+    if(C===CHAR){ const a=curAction(); if(a){ a.time=t; C.mixer.update(0); } }
+    else { (C.mixer._actions||[]).forEach(a=>{ if(a.getEffectiveWeight()>0.5) a.time=Math.min(t,a.getClip().duration); }); C.mixer.update(0); } });
+};
+
+/* ---------- AI NPC mode ---------- */
+async function sbNpcModule(){ if(!SB.NPC) SB.NPC=await import('./engine/npc-ai/index.js'); return SB.NPC; }
+function sbEnsureMover(slot){
+  // an anchor group carries translation + heading so the character root keeps its own offsets
+  if(slot.cast) return slot.anchor;
+  let m=slot.CHAR._sbMover;
+  if(!m){ m=new THREE.Group(); m.name='npc-mover-'+slot.id; scene.add(m); slot.CHAR._sbMover=m; }
+  const obj=(slot.CHAR.mounted&&slot.board)?slot.board:slot.CHAR.root;
+  if(obj.parent!==m) m.attach(obj);
+  return m;
+}
+function sbArenaFor(){ return {minX:-4.6,maxX:4.6,minZ:-4.6,maxZ:4.6}; }
+async function sbNpcOn(){
+  if(SB.npc) return;
+  let L=sbSlots();
+  if(!L.length){ $('npctoggle').checked=false; status('Load a character first, then turn on AI NPC Mode.'); return; }
+  if(L.length<2){
+    SB.pendingBoth=true; $('npcnote').textContent='Loading both characters so the NPCs can interact ...';
+    try{ await loadBoth(); }catch(e){ SB.pendingBoth=false; }
+    return;   // loadBoth -> sandboxAfterLoad starts NPC mode
+  }
+  await sbNpcModule();
+  SB.npc=true; $('npctoggle').checked=true; $('npcctl').hidden=false;
+  // save showcase state
+  SB.saved={gridScale:grid.scale.x, slots:L.map(s=>{ const mv=s.cast?s.anchor:((s.CHAR.mounted&&s.board)?s.board:s.CHAR.root);
+      return {id:s.id,mounted:!!s.CHAR.mounted,boardVisible:s.board?s.board.visible:false,pos:mv.position.clone(),rotY:s.CHAR.root.rotation.y,state:s.CHAR.state,moverParent:null}; })};
+  L.forEach(s=>{ sbDismountFor(s); const m=sbEnsureMover(s); m.position.set(0,0,0); m.rotation.set(0,0,0); });
+  grid.scale.setScalar(2.5);   // 4 m grid -> 10 m NPC stage
+  key.shadow.camera.left=-5.5; key.shadow.camera.right=5.5; key.shadow.camera.top=5.5; key.shadow.camera.bottom=-5.5; key.shadow.camera.far=30; key.shadow.camera.updateProjectionMatrix();
+  shadowFloor.scale.setScalar(1.6);
+  const w=SB.NPC.createWorld({arena:sbArenaFor(),seed:20261220});
+  L.forEach(s=>SB.NPC.addAgent(w,{id:s.id,name:sbName(s.id)}));
+  SB.world=w;
+  SB.slots=new Map(L.map(s=>[s.id,s]));
+  if(!L.some(s=>s.id===SB.sel)) SB.sel=L[0].id;
+  SB.NPC.setScenario(w,$('npcscenario').value,{leaderId:SB.sel});
+  sbPrepareNpcAnims(L);
+  $('hint').textContent=HINT_NPC; $('npcnote').textContent='AI NPC Mode is on.';
+  $('npcbadges').hidden=false;
+  sbFrameNpc(); sbRenderPills();
+}
+function sbFrameNpc(){ ctl.target.set(0,0.9,0); cam.position.set(0,6.2,9.2); ctl.update(); }
+function sbPrepareNpcAnims(L){
+  L.forEach(s=>{ const C=s.CHAR; const clips=(s.cast?(cast.find(p=>p.id===s.id)||{}).clips:(C._clips||[]))||[];
+    const map=SB.NPC.mapClips(clips.map(c=>c.name));
+    const acts={};
+    for(const k of Object.keys(map)){ const n=map[k]; if(!n) continue; const c=clips.find(q=>q.name===n); if(c){ const a=C.mixer.clipAction(c); acts[k]=a; } }
+    s.CHAR._npc={acts,cur:null,curKey:null,bones:{head:C.root.getObjectByName('Head'),neck:C.root.getObjectByName('neck'),spine:C.root.getObjectByName('Spine02')||C.root.getObjectByName('Spine01')},look:0,lookP:0,map};
+    C.mixer.stopAllAction();
+    sbNpcPlay(s,'idle',0);
+  });
+}
+function sbNpcPlay(slot,key,fade=0.3){
+  const N=slot.CHAR._npc; if(!N) return;
+  let a=N.acts[key]; if(!a){ key=key==='run'?'walk':key; a=N.acts[key]||N.acts.idle; }
+  if(!a||N.cur===a) return;
+  a.enabled=true; a.setEffectiveTimeScale(1); a.setEffectiveWeight(1);
+  if(a.loop===THREE.LoopOnce){ a.setLoop(THREE.LoopRepeat,Infinity); a.clampWhenFinished=false; }
+  if(N.cur){ a.reset().play(); N.cur.crossFadeTo(a,fade,false); }
+  else a.reset().play();
+  N.cur=a; N.curKey=key;
+}
+function sbNpcOff(silent){
+  if(!SB.npc) return;
+  SB.npc=false; $('npctoggle').checked=false; $('npcctl').hidden=true; $('npcbadges').hidden=true; $('npcbadges').innerHTML='';
+  sbDebugClear();
+  if(SB.marker) SB.marker.visible=false;
+  const L=sbSlots();
+  L.forEach(s=>{
+    const C=s.CHAR;
+    if(C._npc){ C.mixer.stopAllAction(); C._npc=null; }
+    C.root.rotation.set(0,0,0);
+    const m=C._sbMover; if(m){ while(m.children.length){ const ch=m.children[0]; m.remove(ch); scene.add(ch); } scene.remove(m); C._sbMover=null; }
+  });
+  grid.scale.setScalar(SB.saved?SB.saved.gridScale:1);
+  key.shadow.camera.left=-2.6; key.shadow.camera.right=2.6; key.shadow.camera.top=2.8; key.shadow.camera.bottom=-1.4; key.shadow.camera.far=16; key.shadow.camera.updateProjectionMatrix();
+  shadowFloor.scale.setScalar(1);
+  if(cast.length>1){ cast.forEach(p=>{ p.anchor.position.set(0,0,0); p.anchor.rotation.set(0,0,0); }); layoutCast(); }
+  else if(CHAR&&CHAR.root){ CHAR.root.position.x=0; CHAR.root.position.z=0; }
+  // restore idle on everyone
+  L.forEach(s=>{ const C=s.CHAR; try{ if(s.K&&C.actions&&C.actions.idle){ C.state=null; s.K.setCharState('idle',{fade:0,force:true}); } }catch(e){} });
+  SB.world=null; SB.saved=null;
+  $('hint').textContent=HINT_DEFAULT; $('npcnote').textContent='Turns the loaded characters into interactive AI NPCs that walk, avoid each other, greet and talk. If only one is loaded, both are loaded.';
+  if(!silent){ frameCam(); status('AI NPC Mode off. Characters are back at their showcase spots.'); }
+  sbRenderPills();
+}
+$('npctoggle').onchange=e=>{ if(e.target.checked) sbNpcOn().catch(err=>{ console.error(err); status('AI NPC Mode failed: '+(err.message||err)); }); else sbNpcOff(false); };
+$('npcscenario').onchange=e=>{ if(SB.npc&&SB.world){ SB.NPC.setScenario(SB.world,e.target.value,{leaderId:SB.sel}); if(SB.marker) SB.marker.visible=false; } };
+$('npctrigger').onclick=()=>{ if(SB.npc&&SB.world) SB.NPC.triggerInteraction(SB.world); };
+$('npcdebug').onclick=()=>{ SB.debug=!SB.debug; $('npcdebug').textContent='Show AI Debug: '+(SB.debug?'on':'off'); $('npcdebug').setAttribute('aria-pressed',SB.debug?'true':'false'); if(!SB.debug) sbDebugClear(); };
+
+/* debug visuals */
+const dbg=new THREE.Group(); dbg.name='npc-debug'; scene.add(dbg);
+function sbDebugClear(){ while(dbg.children.length){ const c=dbg.children[0]; dbg.remove(c); if(c.geometry) c.geometry.dispose(); } SB.dbgMap=null; }
+function sbDebugUpdate(){
+  const w=SB.world; if(!w) return;
+  if(!SB.debug){ if(dbg.children.length) sbDebugClear(); return; }
+  if(!SB.dbgMap||SB.dbgMap.size!==w.agents.length){
+    sbDebugClear(); SB.dbgMap=new Map();
+    w.agents.forEach(a=>{
+      const g=new THREE.Group();
+      const cap=noPick(new THREE.Mesh(new THREE.CapsuleGeometry(a.radius,Math.max(0.1,a.height-2*a.radius),4,12),new THREE.MeshBasicMaterial({color:0x5fd3ff,wireframe:true,transparent:true,opacity:0.55,depthWrite:false})));
+      cap.position.y=a.height/2; g.add(cap);
+      const pr=noPick(new THREE.Mesh(new THREE.RingGeometry(a.personal-0.015,a.personal+0.015,48),new THREE.MeshBasicMaterial({color:0xffb454,transparent:true,opacity:0.8,depthWrite:false,side:THREE.DoubleSide})));
+      pr.rotation.x=-Math.PI/2; pr.position.y=0.02; g.add(pr);
+      const half=Math.acos(a.visionCos), seg=24, pts=[];
+      pts.push(new THREE.Vector3(0,0.03,0));
+      for(let i=0;i<=seg;i++){ const t=-half+(2*half)*i/seg; pts.push(new THREE.Vector3(Math.sin(t)*a.visionRange,0.03,Math.cos(t)*a.visionRange)); }
+      pts.push(new THREE.Vector3(0,0.03,0));
+      g.add(noPick(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts),new THREE.LineBasicMaterial({color:0x9be7a5,transparent:true,opacity:0.6}))));
+      const vel=noPick(new THREE.ArrowHelper(new THREE.Vector3(0,0,1),new THREE.Vector3(0,0.08,0),1,0xffffff)); g.add(vel);
+      const steer=noPick(new THREE.ArrowHelper(new THREE.Vector3(0,0,1),new THREE.Vector3(0,0.14,0),1,0xff6fae)); g.add(steer);
+      dbg.add(g); SB.dbgMap.set(a.id,{g,vel,steer});
+    });
+  }
+  w.agents.forEach(a=>{ const d=SB.dbgMap.get(a.id); if(!d) return;
+    d.g.position.set(a.x,0,a.z); d.g.rotation.y=a.heading;
+    const setArrow=(arr,vx,vz,scale)=>{ const l=Math.hypot(vx,vz); arr.visible=l>0.05; if(l>0.05){ const local=new THREE.Vector3(vx,0,vz).applyAxisAngle(new THREE.Vector3(0,1,0),-a.heading).normalize(); arr.setDirection(local); arr.setLength(Math.min(2.2,l*scale),0.18,0.1); } };
+    setArrow(d.vel,a.vx,a.vz,0.9); setArrow(d.steer,a.steer.x,a.steer.z,0.7);
+  });
+}
+
+/* per-frame NPC drive */
+const _q=new THREE.Quaternion(), _e=new THREE.Euler();
+function sbNpcTick(dt){
+  const w=SB.world; if(!SB.npc||!w) return;
+  SB.NPC.stepWorld(w,dt);
+  const L=sbSlots();
+  for(const a of w.agents){
+    const s=L.find(q=>q.id===a.id); if(!s) continue;
+    const m=s.cast?s.anchor:s.CHAR._sbMover; if(!m) continue;
+    m.position.x=a.x; m.position.z=a.z; m.rotation.y=a.heading;
+    // animation intent -> clip
+    let key=a.loco;
+    if(a.loco==='idle'&&a.gesture){ key = a.gesture==='talk'?'talk' : a.gesture==='wave'?'wave' : a.gesture==='startle'?'startle' : 'idle'; }
+    sbNpcPlay(s,key,0.28);
+    const N=s.CHAR._npc;
+    if(N&&N.cur&&a.loco!=='idle'){ const base=a.loco==='run'?2.3:1.15; N.cur.setEffectiveTimeScale(Math.max(0.6,Math.min(1.6,a.speed/base))); }
+    else if(N&&N.cur) N.cur.setEffectiveTimeScale(1);
+  }
+}
+// head / neck look-at, applied after the mixer wrote the animated pose
+function sbNpcLook(dt){
+  const w=SB.world; if(!SB.npc||!w) return;
+  for(const a of w.agents){
+    const s=sbSlots().find(q=>q.id===a.id); if(!s||!s.CHAR._npc) continue;
+    const N=s.CHAR._npc;
+    let want=0;
+    if(a.lookAt){ const dx=a.lookAt.x-a.x, dz=a.lookAt.z-a.z; if(dx*dx+dz*dz>0.01){ let d=Math.atan2(dx,dz)-a.heading; d=Math.atan2(Math.sin(d),Math.cos(d)); want=Math.max(-1.05,Math.min(1.05,d)); } }
+    N.look+=(want-N.look)*Math.min(1,dt*5);
+    const nod=(a.gesture==='listen')?0.06*Math.sin(simT*4.2+a.x):0;
+    [[N.bones.neck,0.4],[N.bones.head,0.6]].forEach(([b,k])=>{ if(!b) return; b.rotateOnWorldAxis(_sbV.set(0,1,0),N.look*k); if(nod) b.rotateX(nod*k); });
+  }
+}
+function sbBadges(){
+  const box=$('npcbadges'); if(!SB.npc||!SB.world){ return; }
+  const w=SB.world, r=renderer.domElement;
+  const seen=new Set();
+  for(const a of w.agents){
+    seen.add(a.id);
+    let el=SB.badges.get(a.id); if(!el){ el=document.createElement('span'); box.appendChild(el); SB.badges.set(a.id,el); }
+    _sbV.set(a.x,a.height+0.22,a.z).project(cam);
+    const x=(_sbV.x*0.5+0.5)*r.clientWidth, y=(-_sbV.y*0.5+0.5)*r.clientHeight;
+    el.style.left=x+'px'; el.style.top=y+'px'; el.style.display=(_sbV.z<1)?'block':'none';
+    el.textContent=a.label;
+  }
+  for(const [id,el] of SB.badges){ if(!seen.has(id)){ el.remove(); SB.badges.delete(id); } }
+}
+function sbReadout(){
+  if(!SB.npc||!SB.world) return;
+  const w=SB.world, snap=SB.NPC.snapshot(w);
+  const lines=['Scenario: '+($('npcscenario').selectedOptions[0]||{}).textContent+'   t='+w.time.toFixed(1)+' s'];
+  snap.agents.forEach(a=>{ lines.push(a.label+'  | '+a.state+' | '+a.speed.toFixed(2)+' m/s'+(a.id===SB.sel?'  [selected]':'')); });
+  if(snap.separation!=null) lines.push('Separation: '+snap.separation.toFixed(2)+' m (capsules touch at '+(2*SB.NPC.CAPSULE_RADIUS).toFixed(2)+' m)   closest so far: '+(isFinite(w.stats.minSeparation)?w.stats.minSeparation.toFixed(2):'-')+' m');
+  const inter=snap.agents.filter(a=>a.partner).map(a=>a.label);
+  lines.push('Interaction: '+(inter.length?inter.join('  /  '):'none right now'));
+  $('npcreadout').textContent=lines.join('\n');
+}
+function sbFrame(dt){
+  if(SB.npc) sbNpcTick(dt);
+  if(SB.marker&&SB.marker.visible&&simT-SB.markerT>2.5) SB.marker.visible=false;
+}
+function sbAfterMixers(dt){
+  if(SB.npc){ sbNpcLook(dt); sbDebugUpdate(); sbBadges(); SB.readT+=dt; if(SB.readT>0.2){ SB.readT=0; sbReadout(); } }
+  sbUpdateStem();
+}
+window.__sandbox=SB;
+
 /* ---------- frame loop: the same order as the game's flight loop ---------- */
 let lastT=performance.now(); let flyZ=0, simT=0, statT=0;
 function tick(){
@@ -678,8 +1124,10 @@ function tick(){
       if(mv&&fs){ const z0=mv.position.z; flyZ+=fs*dt*(C.mounted?1:0.3); const z1=((flyZ%40)-20); mv.position.z=z1; const dz=z1-z0; cam.position.z+=dz; ctl.target.z+=dz; }
     }
   }
+  try{ sbFrame(dt); }catch(e){ console.error('npc tick',e); }
   ctl.update();
   try{ if(window.DMCharLook&&typeof window.DMCharLook.tick==='function') window.DMCharLook.tick(dt,{scene,dt,sunDir:key.position}); }catch(e){}
+  try{ sbAfterMixers(dt); }catch(e){ console.error('sandbox frame',e); }
   renderer.render(scene,cam);
   if(hair&&(simT-statT)>0.5){ statT=simT; const s=hair.stats; $('hairstats').textContent=(s.drawn||s.strands)+' strands drawn, '+s.guides+' simulated, '+(s.ms||0).toFixed(1)+' ms/frame'+(s.contacts!=null?', '+s.contacts+' contacts':''); }
   requestAnimationFrame(tick);
