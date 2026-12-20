@@ -25,6 +25,11 @@ import {
   generateGalaxy,
   generateStarSystem,
   generateWorldDetail,
+  computeAtmosphereOpticalParams,
+  evaluateAtmosphericTransmittance,
+  computeStarSystemEphemeris,
+  computePlanetSurfaceSky,
+  computeTimeForDayPhase,
   MANIFEST_SCHEMA,
   buildUniverseManifest,
   exportOpenUSD,
@@ -218,6 +223,108 @@ test("8. First-Person 6'1\" eye height (1.854 m) & Altitude Auto-LOD", () => {
   assert.equal(orbitLod.zone, "orbit");
   assert.ok(groundLod.detailFactor > orbitLod.detailFactor, "Ground altitude must yield higher detail than orbit");
   assert.ok(groundLod.segments >= orbitLod.segments, "Ground altitude must yield >= tessellation segments");
+});
+
+
+test("9. Multi-star (1-3) & Moon (0-5) procedural generation + physical orbital params", () => {
+  const cfg = createGlobalConfig();
+  const ov = generateUniverseOverview(cfg);
+  const quad = generateQuadrant(ov.cells[0], cfg);
+  const gal = generateGalaxy(quad.galaxies[0], cfg);
+
+  const starCounts = new Set();
+  let moonPlanets = 0;
+  for (let i = 0; i < 24; i++) {
+    const sys = generateStarSystem(gal.starSystems[i], cfg);
+    assert.ok(Array.isArray(sys.stars) && sys.stars.length >= 1 && sys.stars.length <= 3, "System must have 1-3 stars");
+    assert.equal(sys.star.id, sys.stars[0].id, "Primary star must match stars[0]");
+    starCounts.add(sys.stars.length);
+    for (const p of sys.planets) {
+      assert.ok(p.rotationPeriodHours >= 2 && Number.isFinite(p.rotationPeriodHours));
+      assert.ok(p.orbitalPeriodDays >= 30 && Number.isFinite(p.orbitalPeriodDays));
+      assert.ok(Array.isArray(p.moons) && p.moons.length >= 0 && p.moons.length <= 5);
+      if (p.moons.length > 0) {
+        moonPlanets++;
+        for (const m of p.moons) {
+          assert.ok(m.distanceKm > 0 && m.radiusKm > 0 && m.albedo > 0 && m.albedo <= 1);
+          assert.match(m.color, /^#[0-9a-f]{6}$/i);
+        }
+      }
+    }
+  }
+  assert.ok(starCounts.has(1) && (starCounts.has(2) || starCounts.has(3)), "Must generate both single and multi-star systems");
+  assert.ok(moonPlanets > 10, "Should generate moons across worlds");
+});
+
+test("10. Real-time day/night cycle, axial-tilt seasons & zero NaN/Infinity", () => {
+  const cfg = createGlobalConfig();
+  const ov = generateUniverseOverview(cfg);
+  const quad = generateQuadrant(ov.cells[0], cfg);
+  const gal = generateGalaxy(quad.galaxies[0], cfg);
+  const sys = generateStarSystem(gal.starSystems[0], cfg);
+  const planet = sys.planets.find((p) => Math.abs(p.axialTilt) > 0.08) || sys.planets[0];
+  const world = generateWorldDetail(planet, cfg);
+
+  // Day/Night sun elevation changes smoothly over rotation period
+  const tDay = computeTimeForDayPhase(sys, planet, world, 0, "day");
+  const tNight = computeTimeForDayPhase(sys, planet, world, 0, "night");
+  const skyDay = computePlanetSurfaceSky(sys, planet, world, tDay);
+  const skyNight = computePlanetSurfaceSky(sys, planet, world, tNight);
+
+  assert.ok(skyDay.primaryStar.elevationSin > skyNight.primaryStar.elevationSin, "Day sun elevation must exceed night sun elevation");
+  assert.equal(skyDay.dayPhase, "Day");
+  assert.equal(skyNight.dayPhase, "Night");
+
+  // Seasonal progression across 4 orbital quarters
+  const yearSec = planet.orbitalPeriodDays * 86400;
+  const seasonsSeen = new Set();
+  const decls = [];
+  for (let q = 0; q < 4; q++) {
+    const s = computePlanetSurfaceSky(sys, planet, world, q * yearSec * 0.25);
+    seasonsSeen.add(s.season);
+    decls.push(s.solarDeclinationDeg);
+    assert.ok(Number.isFinite(s.primaryStar.elevationSin));
+    assert.ok(s.celestialBasis.every((v) => Number.isFinite(v)));
+    for (const m of s.moons) {
+      assert.ok(Number.isFinite(m.elevationSin) && Number.isFinite(m.phaseFraction));
+    }
+    for (const sp of s.siblingPlanets) {
+      assert.ok(Number.isFinite(sp.elevationSin) && Number.isFinite(sp.brightness));
+    }
+  }
+  assert.ok(seasonsSeen.size >= 3 || planet.axialTiltDeg < 2.5, "Must cycle through seasons across orbital year");
+
+  // Shared ephemeris produces finite positions
+  const eph = computeStarSystemEphemeris(sys, tDay);
+  assert.equal(eph.planets.length, sys.planets.length);
+  assert.ok(eph.planets.every((p) => p.posAU.every(Number.isFinite)));
+});
+
+test("11. Volumetric atmosphere transmittance: night clarity > day scattering & airless daytime clarity", () => {
+  const denseWorld = { worldStyle: "lush", atmosphere: { enabled: true, pressureAtm: 1.2, mistDensity: 0.25 } };
+  const thinWorld = { worldStyle: "crater", atmosphere: { enabled: false, pressureAtm: 0.0, mistDensity: 0 } };
+  const denseParams = computeAtmosphereOpticalParams(denseWorld);
+  const thinParams = computeAtmosphereOpticalParams(thinWorld);
+
+  const denseNoon = evaluateAtmosphericTransmittance(0.85, 0.85, denseParams);
+  const denseNight = evaluateAtmosphericTransmittance(0.85, -0.55, denseParams);
+  const thinNoon = evaluateAtmosphericTransmittance(0.85, 0.85, thinParams);
+
+  assert.ok(denseNight.starVisibility > denseNoon.starVisibility + 0.5, "Night sky must clear out to reveal stars vs daytime scattering");
+  assert.ok(denseNoon.skyLuminance > 0.5, "Dense atmosphere daytime sky must scatter significant daylight");
+  assert.ok(denseNight.skyLuminance < 0.05, "Nighttime sky scattering must drop to near zero");
+  assert.ok(thinNoon.starVisibility > 0.95, "Airless world must keep crisp stars even at high noon");
+});
+
+test("12. OrbitControls damping disabled & zero post-effects in map levels", () => {
+  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
+  const appJs = fs.readFileSync(path.join(root, "templates/visible-universe-engine-app.js"), "utf8");
+  const skyJs = fs.readFileSync(path.join(root, "templates/visible-universe-sky.js"), "utf8");
+
+  assert.ok(appJs.includes("controls.enableDamping = false"), "OrbitControls must have enableDamping = false");
+  assert.equal(appJs.includes("enableDamping = true"), false, "Must not enable OrbitControls damping");
+  assert.equal(/EffectComposer|UnrealBloomPass|FilmPass|AfterimagePass/.test(appJs + skyJs), false, "Must have zero post-processing passes");
+  assert.equal(/dartmeadow|articren|jots/i.test(skyJs), false, "Sky module must have zero JOTS coupling");
 });
 
 console.log(`\nALL ${passed}/${passed} VISIBLE UNIVERSE ENGINE TESTS PASSED.`);

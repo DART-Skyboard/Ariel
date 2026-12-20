@@ -6,4 +6,5 @@
 export * from "./prng.js";
 export * from "./globals.js";
 export * from "./hierarchy.js";
+export * from "./ephemeris.js";
 export * from "./exporter.js";

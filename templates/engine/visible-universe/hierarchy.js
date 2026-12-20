@@ -445,19 +445,37 @@ export function generateStarSystem(starRef, configInput, nameRegistry = null) {
     const pressureAtm = worldStyle === "crater"
       ? 0.0
       : Number(((0.25 + rng() * 2.1) * config.physics.atmosphericPressureScale).toFixed(2));
-    const moonCount = radiusKm > 5500 ? Math.floor(rng() * 4) : Math.floor(rng() * 2);
+    const extRng = mulberry32(hashString(`ext:${id}`, sSeed));
+    const moonCount = radiusKm > 8500
+      ? (1 + Math.floor(extRng() * 5)) // 1..5 moons for large worlds
+      : radiusKm > 5200
+        ? (1 + Math.floor(extRng() * 3)) // 1..3 moons for mid-size worlds
+        : Math.floor(extRng() * 2); // 0..1 moons for small worlds
+    const MOON_COLORS = ["#d8dce4", "#c9bea8", "#b9d4ea", "#d8b48c", "#c8a99e", "#e5dec9"];
     const moons = [];
     for (let m = 0; m < moonCount; m++) {
       const mId = `${id}-M${m + 1}`;
+      const mRadiusKm = Math.round(420 + rng() * 1550);
+      const distanceKm = Math.round(radiusKm * (10 + m * 8.5 + extRng() * 6.0));
+      const orbitalPeriodDays = Number(Math.max(1.4, (3.2 + m * 6.8 + extRng() * 5.0) * Math.sqrt(distanceKm / 120000)).toFixed(2));
       moons.push({
         id: mId,
         name: nameRegistry ? nameRegistry.get(mId, `${procName}-${String.fromCharCode(97 + m)}`) : `${procName}-${String.fromCharCode(97 + m)}`,
-        radiusKm: Math.round(350 + rng() * 1450),
+        radiusKm: mRadiusKm,
+        distanceKm,
         orbitRadiusNorm: 1.8 + m * 0.85,
+        orbitalPeriodDays,
+        inclinationRad: Number(((extRng() - 0.5) * 0.34).toFixed(3)),
+        albedo: Number((0.16 + extRng() * 0.56).toFixed(2)),
+        color: MOON_COLORS[Math.floor(extRng() * MOON_COLORS.length)],
         phase: rng() * 6.2831853,
         speed: 0.5 + rng() * 0.9
       });
     }
+
+    const axialTilt = Number(((rng() - 0.5) * 0.72).toFixed(3));
+    const orbitalPeriodDays = Number(Math.max(38, 365.25 * Math.pow(orbitAU, 1.5)).toFixed(1));
+    const rotationPeriodHours = Number((11 + extRng() * 28).toFixed(1));
 
     planets.push({
       id,
@@ -469,10 +487,15 @@ export function generateStarSystem(starRef, configInput, nameRegistry = null) {
       circumferenceKm: radicalCircumference(radiusKm * 2),
       orbitAU: Number(orbitAU.toFixed(2)),
       orbitalPerimeterAU: Number(radicalCircumference(orbitAU * 2).toFixed(2)),
+      orbitalPeriodDays,
       orbitSpeed: Number((0.45 / Math.sqrt(orbitAU)).toFixed(3)),
       orbitPhase: rng() * 6.2831853,
       orbitTilt: Number(((rng() - 0.5) * 0.14).toFixed(3)),
-      axialTilt: Number(((rng() - 0.5) * 0.48).toFixed(3)),
+      axialTilt,
+      axialTiltDeg: Number((Math.abs(axialTilt) * 57.2957795).toFixed(1)),
+      rotationPeriodHours,
+      rotationPhase: Number((extRng() * 6.2831853).toFixed(3)),
+      seasonEpochPhase: Number((extRng() * 6.2831853).toFixed(3)),
       gravityMs2,
       pressureAtm,
       hasOcean,
@@ -519,20 +542,56 @@ export function generateStarSystem(starRef, configInput, nameRegistry = null) {
     });
   }
 
+  const primaryStar = {
+    id: `${sId}-STAR`,
+    name: starName,
+    spectralClass: spec.cls,
+    temperatureK,
+    radiusSolar,
+    color: spec.color,
+    coronaColor: spec.corona,
+    prominenceActivity: Number((0.25 + rng() * 0.75).toFixed(2)),
+    separationAU: 0,
+    orbitPhase: 0,
+    orbitTilt: 0,
+    orbitalPeriodDays: 0,
+    luminosity: 1.0
+  };
+
+  // Multi-star procedural generation (1-3 host stars: single ~55%, binary ~32%, trinary ~13%)
+  const starRng = mulberry32(hashString(`stars:${sId}`, sSeed));
+  const starRoll = starRng();
+  const starCount = starRoll < 0.55 ? 1 : starRoll < 0.87 ? 2 : 3;
+  const stars = [primaryStar];
+  const compLetters = ["B", "C"];
+  for (let si = 1; si < starCount; si++) {
+    const cSpec = pickSpectralClass(starRng);
+    const cTemp = Math.round(cSpec.tempMin + starRng() * (cSpec.tempMax - cSpec.tempMin));
+    const cRad = Number(Math.min(radiusSolar * 0.82, cSpec.radiusMin + starRng() * (cSpec.radiusMax - cSpec.radiusMin)).toFixed(2));
+    const sepAU = Number((0.06 + si * 0.08 + starRng() * 0.09).toFixed(3));
+    stars.push({
+      id: `${sId}-STAR-${compLetters[si - 1]}`,
+      name: `${starName} ${compLetters[si - 1]}`,
+      spectralClass: cSpec.cls,
+      temperatureK: cTemp,
+      radiusSolar: Math.max(0.28, cRad),
+      color: cSpec.color,
+      coronaColor: cSpec.corona,
+      prominenceActivity: Number((0.2 + starRng() * 0.7).toFixed(2)),
+      separationAU: sepAU,
+      orbitPhase: Number((starRng() * 6.2831853).toFixed(3)),
+      orbitTilt: Number(((starRng() - 0.5) * 0.28).toFixed(3)),
+      orbitalPeriodDays: Number((14 + si * 28 + starRng() * 35).toFixed(1)),
+      luminosity: Number((0.35 + starRng() * 0.45).toFixed(2))
+    });
+  }
+
   return {
     tier: "star-system",
     id: sId,
     name: starName,
-    star: {
-      id: `${sId}-STAR`,
-      name: starName,
-      spectralClass: spec.cls,
-      temperatureK,
-      radiusSolar,
-      color: spec.color,
-      coronaColor: spec.corona,
-      prominenceActivity: Number((0.25 + rng() * 0.75).toFixed(2))
-    },
+    star: primaryStar,
+    stars,
     planets,
     asteroidBelts,
     comets,
@@ -643,6 +702,12 @@ export function generateWorldDetail(planetRef, configInput, nameRegistry = null)
     radiusKm,
     circumferenceKm: radicalCircumference(radiusKm * 2),
     gravityMs2,
+    axialTilt: planetRef?.axialTilt ?? Number(((rng() - 0.5) * 0.55).toFixed(3)),
+    axialTiltDeg: planetRef?.axialTiltDeg ?? Number((Math.abs((planetRef?.axialTilt ?? 0.36)) * 57.2957795).toFixed(1)),
+    rotationPeriodHours: planetRef?.rotationPeriodHours ?? Number((14 + rng() * 22).toFixed(1)),
+    orbitalPeriodDays: planetRef?.orbitalPeriodDays ?? Number(Math.max(45, 365.25 * Math.pow(planetRef?.orbitAU || 1.0, 1.5)).toFixed(1)),
+    orbitAU: planetRef?.orbitAU ?? 1.0,
+    moons: Array.isArray(planetRef?.moons) ? planetRef.moons : [],
     atmosphere: {
       enabled: config.atmosphere.enabled && pressureAtm > 0.01,
       pressureAtm,
@@ -651,6 +716,8 @@ export function generateWorldDetail(planetRef, configInput, nameRegistry = null)
       cloudCoverage: pressureAtm > 0.05 ? Number((0.25 + rng() * 0.55).toFixed(2)) : 0,
       windVelocityMs,
       mistDensity: pressureAtm > 0.05 ? config.atmosphere.mistDensity : 0,
+      hazeOpacity: pressureAtm > 0.05 ? Number((worldStyle === "volcanic" ? 0.62 : worldStyle === "mesa" ? 0.48 : 0.24).toFixed(2)) : 0,
+      dustOpacity: pressureAtm > 0.05 ? Number((worldStyle === "volcanic" ? 0.55 : worldStyle === "mesa" ? 0.52 : 0.12).toFixed(2)) : 0,
       composition: worldStyle === "lush" ? "N₂ 76% · O₂ 22% · Ar 1.5%"
         : worldStyle === "mesa" ? "CO₂ 82% · N₂ 15% · Dust 3%"
           : worldStyle === "ice" ? "N₂ 88% · CH₄ 9% · H₂O 3%"

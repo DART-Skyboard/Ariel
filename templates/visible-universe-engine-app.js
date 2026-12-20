@@ -25,12 +25,16 @@ import {
   generateGalaxy,
   generateStarSystem,
   generateWorldDetail,
+  computeStarSystemEphemeris,
+  computePlanetSurfaceSky,
+  computeTimeForDayPhase,
   buildUniverseManifest,
   exportOpenUSD,
   buildProceduralPlanetMeshData,
   exportGLB,
   generateEngineImporters
 } from "./engine/visible-universe/index.js";
+import { createPlanetSurfaceSkySystem } from "./visible-universe-sky.js";
 
 /* ── Application State ────────────────────────────────────────────── */
 
@@ -55,6 +59,11 @@ const state = {
   showDust: true,
   autoRotate: false,
   simPaused: false,
+  simTime: 0, // Shared continuous simulation clock (seconds)
+  simTimeRate: 1, // 1x Real-Time by default (0=Pause, 1, 60, 600, 3600)
+  simTimeInitializedWorldId: null,
+  surfaceSkyState: null,
+  mapPostEffects: false, // Map tiers always use zero post-processing
   playMode: false,
   navMode: "orbit", // orbit | first-person | free-fly
   playSpeed: 1.5,
@@ -106,21 +115,25 @@ scene.background = new THREE.Color(0x04070e);
 const camera = new THREE.PerspectiveCamera(48, 1, 0.05, 1200);
 camera.position.set(17, 13, 21);
 
+// Map tiers explicitly run with zero post-processing passes (direct crisp WebGL render)
+const MAP_TIERS = new Set(["overview", "quadrant", "galaxy", "star-system"]);
+
 const controls = new OrbitControls(camera, canvas);
-controls.enableDamping = true;
-controls.dampingFactor = 0.065;
+controls.enableDamping = false;
 controls.minDistance = 1.2;
 controls.maxDistance = 95;
 controls.target.set(0, 0, 0);
 
-// Global Lighting
+// Global Lighting (dirLight = primary star, dirLight2 = companion star / moonlight)
 const ambLight = new THREE.AmbientLight(0x3a4f70, 0.55);
 const hemiLight = new THREE.HemisphereLight(0x7cc4ff, 0x101828, 0.72);
 const dirLight = new THREE.DirectionalLight(0xfff5e4, 2.25);
 dirLight.position.set(24, 22, 20);
 dirLight.castShadow = true;
 dirLight.shadow.mapSize.set(1024, 1024);
-scene.add(ambLight, hemiLight, dirLight);
+const dirLight2 = new THREE.DirectionalLight(0xb8d4ff, 0.0);
+dirLight2.position.set(-20, 14, -18);
+scene.add(ambLight, hemiLight, dirLight, dirLight2);
 
 // Persistent Deep Background Starfield
 function createStarfield() {
@@ -200,6 +213,9 @@ let highlightMeshRef = null;
 let worldPlanetMesh = null;
 let worldLastSegments = 0;
 let surfaceTerrainSampler = null;
+let surfaceSkySystem = null;
+let starSystemDynamicRefs = null;
+let worldDynamicRefs = null;
 let testModeGroup = null;
 
 const keysPressed = new Set();
@@ -306,7 +322,23 @@ function hexToRgb01(hex) {
 
 /* ── 6-Tier Continuous Scene Builders ─────────────────────────────── */
 
+function applyDefaultSpaceLighting() {
+  ambLight.color.setHex(0x3a4f70);
+  ambLight.intensity = 0.55;
+  hemiLight.color.setHex(0x7cc4ff);
+  hemiLight.groundColor.setHex(0x101828);
+  hemiLight.intensity = 0.72;
+  dirLight.color.setHex(0xfff5e4);
+  dirLight.intensity = 2.25;
+  dirLight.position.set(24, 22, 20);
+  dirLight2.intensity = 0.0;
+}
+
 function rebuildActiveScene(animateCam = true) {
+  if (surfaceSkySystem) {
+    surfaceSkySystem.dispose();
+    surfaceSkySystem = null;
+  }
   disposeGroup(tierGroup);
   pickables = [];
   animatedRefs = [];
@@ -316,9 +348,18 @@ function rebuildActiveScene(animateCam = true) {
   worldPlanetMesh = null;
   worldLastSegments = 0;
   surfaceTerrainSampler = null;
+  starSystemDynamicRefs = null;
+  worldDynamicRefs = null;
   scene.fog = null;
   scene.background = new THREE.Color(0x04070e);
   bgStars.visible = true;
+  applyDefaultSpaceLighting();
+
+  // Map levels explicitly use zero post-effects / no tone-mapping post curve
+  const isMapTier = MAP_TIERS.has(state.activeTier);
+  state.mapPostEffects = false;
+  renderer.toneMapping = isMapTier ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = isMapTier ? 1.0 : 1.08;
 
   if (state.activeTier === "overview") buildOverviewScene(animateCam);
   else if (state.activeTier === "quadrant") buildQuadrantScene(animateCam);
@@ -326,6 +367,9 @@ function rebuildActiveScene(animateCam = true) {
   else if (state.activeTier === "star-system") buildStarSystemScene(animateCam);
   else if (state.activeTier === "world") buildWorldScene(animateCam);
   else if (state.activeTier === "surface") buildSurfaceTerrainScene(animateCam);
+
+  const skyHud = $("sky-hud");
+  if (skyHud) skyHud.classList.toggle("visible", state.activeTier === "surface" || state.activeTier === "world");
 
   updateViewportHud();
   renderInspector();
@@ -513,22 +557,34 @@ function buildGalaxyScene(animateCam) {
 
 function buildStarSystemScene(animateCam) {
   const sys = state.starSystem;
+  const rawStars = Array.isArray(sys.stars) && sys.stars.length > 0 ? sys.stars : [sys.star];
+  const eph = computeStarSystemEphemeris(sys, state.simTime);
 
-  const starRadius = Math.min(2.2, 0.95 + sys.star.radiusSolar * 0.18);
-  const starGeo = new THREE.SphereGeometry(starRadius, 36, 24);
-  const starMat = new THREE.MeshBasicMaterial({ color: sys.star.color });
-  tierGroup.add(new THREE.Mesh(starGeo, starMat));
+  const starEntries = [];
+  rawStars.forEach((st, idx) => {
+    const starRadius = Math.min(2.1, (idx === 0 ? 0.92 : 0.56) + (st.radiusSolar || 1.0) * (idx === 0 ? 0.16 : 0.12));
+    const sGroup = new THREE.Group();
+    const starMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(starRadius, 32, 20),
+      new THREE.MeshBasicMaterial({ color: st.color })
+    );
+    sGroup.add(starMesh);
 
-  const corona = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: TEX_STAR, color: sys.star.coronaColor, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false
-  }));
-  corona.scale.set(starRadius * 5.2, starRadius * 5.2, 1);
-  tierGroup.add(corona);
-  tierGroup.add(new THREE.PointLight(sys.star.color, 3.2, 120, 0.6));
+    const corona = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: TEX_STAR, color: st.coronaColor, transparent: true, opacity: idx === 0 ? 0.88 : 0.72, blending: THREE.AdditiveBlending, depthWrite: false
+    }));
+    corona.scale.set(starRadius * 4.8, starRadius * 4.8, 1);
+    sGroup.add(corona);
+    if (idx === 0) sGroup.add(new THREE.PointLight(st.color, 3.2, 120, 0.6));
+    tierGroup.add(sGroup);
+    starEntries.push({ group: sGroup, index: idx });
+  });
 
   const styleColors = { lush: 0x3b9e6c, mesa: 0xc87444, ice: 0x9cd8f5, crater: 0x868c96, volcanic: 0xd94e28 };
-  for (const p of sys.planets) {
-    const orbitR = 2.6 + p.orbitAU * 2.2;
+  const planetEntries = [];
+  for (let pi = 0; pi < sys.planets.length; pi++) {
+    const p = sys.planets[pi];
+    const orbitR = 2.8 + p.orbitAU * 2.2;
     tierGroup.add(buildOrbitRing(orbitR, p.orbitTilt, 0x38bdf8, 96));
 
     const pRadius = Math.max(0.28, Math.min(0.85, p.radiusKm / 11500));
@@ -541,7 +597,7 @@ function buildStarSystemScene(animateCam) {
         wireframe: state.showWireframe
       })
     );
-    pMesh.position.set(Math.cos(p.orbitPhase) * orbitR, Math.sin(p.orbitPhase) * orbitR * p.orbitTilt, Math.sin(p.orbitPhase) * orbitR);
+    pMesh.rotation.z = p.axialTilt || 0;
     pMesh.userData = { pickType: "world", entity: p };
     tierGroup.add(pMesh);
     pickables.push(pMesh);
@@ -555,22 +611,28 @@ function buildStarSystemScene(animateCam) {
       pMesh.add(ring);
     }
 
-    animatedRefs.push({
-      type: "orbit",
-      mesh: pMesh,
-      orbitR,
-      tilt: p.orbitTilt,
-      phase: p.orbitPhase,
-      speed: p.orbitSpeed * 0.35
+    const moonMeshes = (p.moons || []).map((m, mi) => {
+      const mR = Math.max(0.06, Math.min(0.18, (m.radiusKm || 700) / 9500));
+      const mMesh = new THREE.Mesh(
+        new THREE.SphereGeometry(mR, 12, 10),
+        new THREE.MeshStandardMaterial({ color: m.color || "#d4d8e0", roughness: 0.9 })
+      );
+      pMesh.add(mMesh);
+      return { mesh: mMesh, orbitR: pRadius * (1.75 + mi * 0.55) };
     });
+
+    planetEntries.push({ planet: p, mesh: pMesh, orbitR, moonMeshes });
   }
+
+  starSystemDynamicRefs = { starEntries, planetEntries };
+  updateStarSystemPositions(eph);
 
   for (const belt of sys.asteroidBelts) {
     const pos = new Float32Array(belt.count * 3);
-    const inR = 2.6 + belt.innerAU * 2.2;
-    const outR = 2.6 + belt.outerAU * 2.2;
+    const inR = 2.8 + belt.innerAU * 2.2;
+    const outR = 2.8 + belt.outerAU * 2.2;
     for (let i = 0; i < belt.count; i++) {
-      const a = (i / belt.count) * Math.PI * 2 + Math.random() * 0.2;
+      const a = (i / belt.count) * 6.2831853 + Math.random() * 0.2;
       const r = inR + Math.random() * (outR - inR);
       pos[i * 3] = Math.cos(a) * r;
       pos[i * 3 + 1] = (Math.random() - 0.5) * 0.45;
@@ -584,7 +646,7 @@ function buildStarSystemScene(animateCam) {
   }
 
   for (const c of sys.comets) {
-    const r = 2.6 + ((c.perihelionAU + c.aphelionAU) * 0.35) * 2.2;
+    const r = 2.8 + ((c.perihelionAU + c.aphelionAU) * 0.35) * 2.2;
     const sp = new THREE.Sprite(new THREE.SpriteMaterial({
       map: TEX_BLUE, color: 0xbae6fd, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false
     }));
@@ -594,6 +656,36 @@ function buildStarSystemScene(animateCam) {
   }
 
   if (animateCam && state.navMode === "orbit") flyCameraTo([0, 12.5, 22], [0, 0, 0]);
+}
+
+function updateStarSystemPositions(eph) {
+  if (!starSystemDynamicRefs || !eph) return;
+  for (const se of starSystemDynamicRefs.starEntries) {
+    const st = eph.stars[se.index];
+    if (st) se.group.position.set(st.posAU[0] * 7.5, st.posAU[1] * 7.5, st.posAU[2] * 7.5);
+  }
+  for (let i = 0; i < starSystemDynamicRefs.planetEntries.length; i++) {
+    const pe = starSystemDynamicRefs.planetEntries[i];
+    const ep = eph.planets[i];
+    if (!ep) continue;
+    const ph = ep.currentOrbitPhase;
+    const tilt = pe.planet.orbitTilt || 0;
+    pe.mesh.position.set(
+      Math.cos(ph) * pe.orbitR,
+      Math.sin(ph) * pe.orbitR * tilt,
+      Math.sin(ph) * pe.orbitR
+    );
+    for (let mi = 0; mi < pe.moonMeshes.length; mi++) {
+      const mm = pe.moonMeshes[mi];
+      const em = ep.moons[mi];
+      if (!em) continue;
+      mm.mesh.position.set(
+        Math.cos(em.currentPhase) * mm.orbitR,
+        Math.sin(em.currentPhase) * mm.orbitR * (em.inclinationRad || 0),
+        Math.sin(em.currentPhase) * mm.orbitR
+      );
+    }
+  }
 }
 
 function buildWorldPlanetMesh(segments) {
@@ -672,6 +764,20 @@ function buildWorldScene(animateCam) {
       animatedRefs.push({ obj: cloudMesh, type: "spinY", speed: 0.065 });
     }
   }
+
+  // Apply procedural axial tilt to planet and add its procedurally generated moons
+  worldPlanetMesh.rotation.z = w.axialTilt || 0;
+  const worldMoons = (state.selectedWorld?.moons || w.moons || []).map((m, mi) => {
+    const mR = Math.max(0.28, Math.min(0.82, ((m.radiusKm || 850) / (w.radiusKm || 6371)) * PLANET_SCALE * 1.4));
+    const orbitR = PLANET_SCALE * (1.85 + mi * 0.92);
+    const mMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(mR, 20, 14),
+      new THREE.MeshStandardMaterial({ color: m.color || "#d8dce4", roughness: 0.92, metalness: 0.04 })
+    );
+    tierGroup.add(mMesh);
+    return { mesh: mMesh, orbitR, inclination: m.inclinationRad || 0 };
+  });
+  worldDynamicRefs = { moons: worldMoons };
 
   if (animateCam && state.navMode === "orbit") flyCameraTo([8.2, 4.2, 9.8], [0, 0, 0]);
 }
@@ -764,24 +870,31 @@ function buildSurfaceTerrainScene(animateCam) {
     tierGroup.add(waterMesh);
   }
 
-  // Atmospheric Sky Dome & Horizon Fog
-  const skyCol = new THREE.Color(w.atmosphere.enabled ? w.atmosphere.rayleighColor : "#050811");
-  if (w.atmosphere.enabled) {
-    const bgCol = skyCol.clone().multiplyScalar(0.32);
-    scene.background = bgCol;
-    scene.fog = new THREE.FogExp2(bgCol.getHex(), 0.0055);
-    bgStars.visible = w.atmosphere.pressureAtm < 0.25;
+  // Volumetric Translucent Atmosphere Dome + Real-Time Generated Celestial Sphere
+  scene.background = new THREE.Color(0x010206);
+  bgStars.visible = false; // Replaced on planet surface by rotating procedural celestial sphere & galaxy band
+
+  if (state.simTimeInitializedWorldId !== w.id) {
+    // Initialize landing clock to late morning (~11:12) so volumetric day sky, sun(s), & moons are immediately visible
+    state.simTime = computeTimeForDayPhase(state.starSystem, state.selectedWorld, w, state.simTime, "day");
+    state.simTimeInitializedWorldId = w.id;
   }
+
+  surfaceSkySystem = createPlanetSurfaceSkySystem(state.starSystem, state.selectedWorld, w, state.selectedGalaxy);
+  tierGroup.add(surfaceSkySystem.group);
 
   // Position player at 6'1" (1.854 m) above local terrain at landing site (0, 0)
   const groundY = Math.max(seaLevelM + 0.5, surfaceTerrainSampler(0, 0));
   if (animateCam) {
     camera.position.set(0, groundY + FIRST_PERSON_EYE_HEIGHT_M, 0);
     state.fpYaw = 0;
-    state.fpPitch = -0.05;
+    state.fpPitch = 0.14; // Gentle horizon-to-sky gaze so volumetric sky, sun, and moons frame naturally
     state.altitudeM = FIRST_PERSON_EYE_HEIGHT_M;
     updateFirstPersonLookTarget();
   }
+
+  // Evaluate initial sky & dynamic surface lighting immediately on frame 0
+  updateSurfaceSkyAndLighting(0);
 }
 
 function updateFirstPersonLookTarget() {
@@ -792,6 +905,101 @@ function updateFirstPersonLookTarget() {
   );
   controls.target.copy(camera.position).add(dir);
   camera.lookAt(controls.target);
+}
+
+function updateSkyHudDisplay(sky) {
+  if (!sky) return;
+  const timeEl = $("sky-time-val");
+  const seasonEl = $("sky-season-val");
+  const bodiesEl = $("sky-bodies-val");
+  if (timeEl) timeEl.textContent = `${sky.localTimeLabel} · ${sky.dayPhase.toUpperCase()}`;
+  if (seasonEl) seasonEl.textContent = `${sky.season} (${sky.axialTiltDeg.toFixed(1)}°)`;
+  if (bodiesEl) bodiesEl.textContent = `${sky.visibleHostStars}/${sky.hostStars.length}★ · ${sky.visibleMoons}/${sky.moons.length}☾ · ${sky.visibleSiblingPlanets}●`;
+}
+
+function updateSurfaceSkyAndLighting(elapsedSec = 0) {
+  if (!state.starSystem || !state.world) return;
+  const sky = computePlanetSurfaceSky(state.starSystem, state.selectedWorld, state.world, state.simTime);
+  state.surfaceSkyState = sky;
+
+  if (state.activeTier === "surface" && surfaceSkySystem) {
+    surfaceSkySystem.update(sky, camera, elapsedSec);
+
+    const pStar = sky.primaryStar;
+    const sunElev = pStar.elevationSin;
+    const dayFactor = Math.max(0, Math.min(1, (sunElev + 0.14) / 0.42));
+    const twilightFactor = Math.max(0, Math.min(1, (sunElev + 0.18) / 0.22)) * (1 - Math.max(0, Math.min(1, (sunElev - 0.04) / 0.28)));
+
+    // Primary Host Star Directional Light
+    dirLight.position.set(pStar.dir[0] * 140, Math.max(6, pStar.dir[1] * 140), pStar.dir[2] * 140);
+    const sunCol = new THREE.Color(pStar.color || "#fff1c8");
+    const sunsetCol = new THREE.Color(0xff7e38);
+    dirLight.color.copy(sunCol).lerp(sunsetCol, twilightFactor * 0.72);
+    dirLight.intensity = dayFactor * 2.55 + twilightFactor * 0.65;
+
+    // Secondary Host Star (binary/trinary) OR Brightest Moon at night
+    if (sky.hostStars.length > 1 && sky.hostStars[1].elevationSin > -0.05) {
+      const s2 = sky.hostStars[1];
+      const f2 = Math.max(0, Math.min(1, (s2.elevationSin + 0.08) / 0.35));
+      dirLight2.position.set(s2.dir[0] * 120, Math.max(6, s2.dir[1] * 120), s2.dir[2] * 120);
+      dirLight2.color.set(s2.color || "#ffd099");
+      dirLight2.intensity = f2 * s2.intensity * 1.35;
+    } else {
+      // Subtle cool moonlight fill from brightest visible moon when sun is down
+      const bestMoon = sky.moons.reduce((best, m) => (m.aboveHorizon && (!best || m.phaseFraction > best.phaseFraction) ? m : best), null);
+      if (bestMoon && dayFactor < 0.35) {
+        dirLight2.position.set(bestMoon.dir[0] * 100, Math.max(8, bestMoon.dir[1] * 100), bestMoon.dir[2] * 100);
+        dirLight2.color.set(bestMoon.color || "#c8dcff");
+        dirLight2.intensity = (1 - dayFactor) * (0.14 + bestMoon.phaseFraction * 0.32);
+      } else {
+        dirLight2.intensity = 0.0;
+      }
+    }
+
+    // Hemisphere & Ambient bounce adapt cleanly across Day -> Twilight -> Night
+    const atmoCol = new THREE.Color(state.world.atmosphere.rayleighColor || "#54a8ff");
+    const nightSkyCol = new THREE.Color(0x0b1428);
+    hemiLight.color.copy(nightSkyCol).lerp(atmoCol, dayFactor * 0.85).lerp(sunsetCol, twilightFactor * 0.45);
+    hemiLight.groundColor.setHex(dayFactor > 0.2 ? 0x1e2430 : 0x070a12);
+    hemiLight.intensity = 0.22 + dayFactor * 0.68 + twilightFactor * 0.24;
+    ambLight.color.copy(hemiLight.color);
+    ambLight.intensity = 0.14 + dayFactor * 0.28;
+
+    // Gentle aerial-perspective terrain fog (clears out at night and on airless worlds!)
+    if (sky.atmoParams.enabled && sky.atmoParams.densityFactor > 0.08) {
+      const fogCol = new THREE.Color(0x040710).lerp(atmoCol.clone().multiplyScalar(0.55), dayFactor).lerp(new THREE.Color(0x4a2414), twilightFactor * 0.7);
+      const fogDensity = (0.0005 + (dayFactor * 0.0026 + twilightFactor * 0.0022) * Math.min(1.6, sky.atmoParams.densityFactor));
+      if (!scene.fog) scene.fog = new THREE.FogExp2(fogCol.getHex(), fogDensity);
+      else {
+        scene.fog.color.copy(fogCol);
+        scene.fog.density = fogDensity;
+      }
+    } else {
+      scene.fog = null;
+    }
+  } else if (state.activeTier === "world") {
+    // Orient World-tier sunlight & moons from shared ephemeris
+    const pStar = sky.primaryStar;
+    dirLight.position.set(pStar.inertialDir[0] * 36, pStar.inertialDir[1] * 36, pStar.inertialDir[2] * 36);
+    dirLight.color.set(pStar.color || "#fff5e4");
+    dirLight.intensity = 2.35;
+    if (worldDynamicRefs && worldDynamicRefs.moons.length > 0) {
+      const eph = computeStarSystemEphemeris(state.starSystem, state.simTime);
+      const ep = eph.planets.find((p) => p.id === (state.selectedWorld?.id || state.world?.id));
+      if (ep) {
+        for (let i = 0; i < worldDynamicRefs.moons.length; i++) {
+          const wm = worldDynamicRefs.moons[i];
+          const em = ep.moons[i];
+          if (!em) continue;
+          wm.mesh.position.set(
+            Math.cos(em.currentPhase) * wm.orbitR,
+            Math.sin(em.currentPhase) * wm.orbitR * wm.inclination,
+            Math.sin(em.currentPhase) * wm.orbitR
+          );
+        }
+      }
+    }
+  }
 }
 
 /* ── Scale Transitions, First-Person 6'1", & Seamless Free-Fly ────── */
@@ -1595,6 +1803,29 @@ $("btn-settings").addEventListener("click", () => document.querySelector('.rail-
 $("btn-docs").addEventListener("click", () => $("modal-docs").classList.add("open"));
 $("btn-help").addEventListener("click", () => $("modal-docs").classList.add("open"));
 
+function setSimTimeRate(rate) {
+  state.simTimeRate = Number(rate) || 0;
+  state.simPaused = state.simTimeRate === 0;
+  document.querySelectorAll("#sky-hud [data-sim-rate]").forEach((b) => {
+    b.classList.toggle("active", Number(b.dataset.simRate) === state.simTimeRate);
+  });
+}
+
+function jumpDayPhase(phase) {
+  if (!state.starSystem || !state.world) return;
+  state.simTime = computeTimeForDayPhase(state.starSystem, state.selectedWorld, state.world, state.simTime, phase);
+  updateSurfaceSkyAndLighting(performance.now() * 0.001);
+  updateSkyHudDisplay(state.surfaceSkyState);
+}
+
+document.querySelectorAll("#sky-hud [data-sim-rate]").forEach((btn) => {
+  btn.addEventListener("click", () => setSimTimeRate(Number(btn.dataset.simRate)));
+});
+
+document.querySelectorAll("#sky-hud [data-day-phase]").forEach((btn) => {
+  btn.addEventListener("click", () => jumpDayPhase(btn.dataset.dayPhase));
+});
+
 document.querySelectorAll("[data-close]").forEach((btn) => {
   btn.addEventListener("click", () => $(btn.dataset.close).classList.remove("open"));
 });
@@ -1851,8 +2082,14 @@ function animate(now) {
     controls.update();
   }
 
+  // Shared Continuous Real-Time Simulation Clock (Orbits, Planet Rotation, Moons, Seasons)
+  const orbitalMul = state.config.physics.orbitalTimeScale || 1.0;
+  if (!state.simPaused && state.simTimeRate > 0) {
+    state.simTime += dt * state.simTimeRate * orbitalMul;
+  }
+
   // Scene Animations
-  const timeScale = state.simPaused ? 0 : state.config.physics.orbitalTimeScale;
+  const timeScale = state.simPaused ? 0 : orbitalMul;
   for (const ref of animatedRefs) {
     if (ref.type === "spinY") {
       ref.obj.rotation.y += ref.speed * dt * timeScale;
@@ -1864,6 +2101,14 @@ function animate(now) {
         Math.sin(ref.phase) * ref.orbitR
       );
     }
+  }
+
+  if (state.activeTier === "star-system" && state.starSystem) {
+    // Advance star system view using the shared ephemeris clock (visual boost when rate=1 so orbits gently glide)
+    const visualSim = state.simTimeRate === 1 ? state.simTime * 18000 : state.simTime;
+    updateStarSystemPositions(computeStarSystemEphemeris(state.starSystem, visualSim));
+  } else if (state.activeTier === "surface" || state.activeTier === "world") {
+    updateSurfaceSkyAndLighting(now * 0.001);
   }
 
   // Live Auto-LOD & Auto-Tessellation Evaluation
@@ -1897,12 +2142,28 @@ function animate(now) {
     $("stat-mem").textContent = `${memMb} MB`;
     const lodEl = $("info-lod-val");
     if (lodEl) lodEl.textContent = state.liveLod.label;
+    if (state.surfaceSkyState && (state.activeTier === "surface" || state.activeTier === "world")) {
+      updateSkyHudDisplay(state.surfaceSkyState);
+    }
     fpsFrames = 0;
     fpsAccum = 0;
   }
 }
 
 /* ── Boot Starter Universe Immediately ────────────────────────────── */
+
+window.__VUE_ENGINE__ = {
+  get state() { return state; },
+  get controls() { return controls; },
+  get renderer() { return renderer; },
+  get surfaceSkySystem() { return surfaceSkySystem; },
+  get MAP_TIERS() { return Array.from(MAP_TIERS); },
+  setSimTime(sec) { state.simTime = Number(sec) || 0; updateSurfaceSkyAndLighting(performance.now() * 0.001); updateSkyHudDisplay(state.surfaceSkyState); },
+  setSimTimeRate,
+  jumpDayPhase,
+  transitionToTier,
+  enterFirstPersonSurface
+};
 
 regenerateUniverse();
 requestAnimationFrame(animate);
