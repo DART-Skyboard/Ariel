@@ -35,6 +35,7 @@ import {
   generateEngineImporters
 } from "./engine/visible-universe/index.js";
 import { createPlanetSurfaceSkySystem } from "./visible-universe-sky.js";
+import { createContinuousStarSystemSpace } from "./visible-universe-space.js";
 
 /* ── Application State ────────────────────────────────────────────── */
 
@@ -214,6 +215,7 @@ let worldPlanetMesh = null;
 let worldLastSegments = 0;
 let surfaceTerrainSampler = null;
 let surfaceSkySystem = null;
+let continuousSpace = null;
 let starSystemDynamicRefs = null;
 let worldDynamicRefs = null;
 let testModeGroup = null;
@@ -335,10 +337,18 @@ function applyDefaultSpaceLighting() {
 }
 
 function rebuildActiveScene(animateCam = true) {
+  if (continuousSpace) {
+    continuousSpace.dispose();
+    continuousSpace = null;
+  }
   if (surfaceSkySystem) {
     surfaceSkySystem.dispose();
     surfaceSkySystem = null;
   }
+  camera.up.set(0, 1, 0);
+  camera.near = 0.05;
+  camera.far = 1200;
+  camera.updateProjectionMatrix();
   disposeGroup(tierGroup);
   pickables = [];
   animatedRefs = [];
@@ -782,118 +792,55 @@ function buildWorldScene(animateCam) {
   if (animateCam && state.navMode === "orbit") flyCameraTo([8.2, 4.2, 9.8], [0, 0, 0]);
 }
 
-/* ── Tier 6: Walkable 3D Procedural Terrain Surface (6'1" / 1.854 m) ─ */
+/* ── Tier 6: Full 360° Spherical Planet Quadtree LOD & Continuous Star System Space ── */
+
+function populateSkyTargetSelect() {
+  const sel = $("sky-target-select");
+  if (!sel || !continuousSpace) return;
+  const activeId = continuousSpace.activeBody?.id;
+  sel.innerHTML = continuousSpace.bodies.map((b) => {
+    const tag = b.type === "moon" ? "☾ " : "● ";
+    return `<option value="${escapeHtml(b.id)}" ${b.id === activeId ? "selected" : ""}>${tag}${escapeHtml(b.name)}</option>`;
+  }).join("");
+}
 
 function buildSurfaceTerrainScene(animateCam) {
   const w = state.world;
-  const pal = w.palette || {};
-  const SIZE = 240; // 240 m × 240 m local walkable terrain patch
-  const segs = Math.min(128, Math.max(64, (state.config.lod.planetSegments || 48) * 2));
-  const seaLevelM = w.water.hasOcean ? 0.0 : -999;
-
-  // Deterministic local height sampler in meters using the planet's 3D terrainHeight
-  surfaceTerrainSampler = (x, z) => {
-    const dx = x * 0.0045;
-    const dz = z * 0.0045;
-    const dy = 1.0;
-    const raw = w.terrainHeight(dx, dy, dz, 0.015);
-    // Offset slightly upward so landing site around (0,0) is above sea level when ocean exists
-    const hM = (raw + (w.water.hasOcean ? 0.018 : 0.01)) * 420;
-    return hM;
-  };
-
-  const geo = new THREE.PlaneGeometry(SIZE, SIZE, segs, segs);
-  geo.rotateX(-Math.PI * 0.5);
-
-  const pos = geo.attributes.position;
-  const colors = new Float32Array(pos.count * 3);
-  const cDeep = hexToRgb01(pal.deepSea || "#0a2a4a");
-  const cShal = hexToRgb01(pal.shallowSea || "#167a8a");
-  const cSand = hexToRgb01(pal.sand || "#c7b28a");
-  const cLow  = hexToRgb01(pal.lowland || "#2d6a42");
-  const cHigh = hexToRgb01(pal.highland || "#4e5d44");
-  const cPeak = hexToRgb01(pal.peak || "#dce4ea");
-
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const z = pos.getZ(i);
-    const y = surfaceTerrainSampler(x, z);
-    pos.setY(i, y);
-
-    let rgb;
-    if (w.water.hasOcean && y < seaLevelM) {
-      const t = Math.min(1, Math.max(0, (seaLevelM - y) / 14));
-      rgb = [cShal[0] + (cDeep[0] - cShal[0]) * t, cShal[1] + (cDeep[1] - cShal[1]) * t, cShal[2] + (cDeep[2] - cShal[2]) * t];
-    } else if (w.water.hasOcean && y < seaLevelM + 2.2) {
-      rgb = cSand;
-    } else if (y < 14) {
-      rgb = cLow;
-    } else if (y < 28) {
-      rgb = cHigh;
-    } else {
-      rgb = cPeak;
-    }
-    colors[i * 3] = rgb[0];
-    colors[i * 3 + 1] = rgb[1];
-    colors[i * 3 + 2] = rgb[2];
-  }
-  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-  geo.computeVertexNormals();
-
-  const terrainMesh = new THREE.Mesh(
-    geo,
-    new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: w.worldStyle === "ice" ? 0.38 : 0.86,
-      metalness: 0.04,
-      wireframe: state.showWireframe
-    })
-  );
-  terrainMesh.receiveShadow = true;
-  tierGroup.add(terrainMesh);
-
-  // Strict Sea-Level Water Plane
-  if (w.water.hasOcean) {
-    const waterMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(SIZE * 1.4, SIZE * 1.4),
-      new THREE.MeshPhysicalMaterial({
-        color: w.water.shallowColor,
-        roughness: 0.14,
-        metalness: 0.06,
-        transparent: true,
-        opacity: 0.72,
-        clearcoat: 0.85
-      })
-    );
-    waterMesh.rotation.x = -Math.PI * 0.5;
-    waterMesh.position.y = seaLevelM;
-    tierGroup.add(waterMesh);
-  }
-
-  // Volumetric Translucent Atmosphere Dome + Real-Time Generated Celestial Sphere
   scene.background = new THREE.Color(0x010206);
-  bgStars.visible = false; // Replaced on planet surface by rotating procedural celestial sphere & galaxy band
+  bgStars.visible = false; // Replaced by rotating 360° procedural celestial sphere & local galaxy band
 
   if (state.simTimeInitializedWorldId !== w.id) {
-    // Initialize landing clock to late morning (~11:12) so volumetric day sky, sun(s), & moons are immediately visible
     state.simTime = computeTimeForDayPhase(state.starSystem, state.selectedWorld, w, state.simTime, "day");
     state.simTimeInitializedWorldId = w.id;
   }
 
-  surfaceSkySystem = createPlanetSurfaceSkySystem(state.starSystem, state.selectedWorld, w, state.selectedGalaxy);
-  tierGroup.add(surfaceSkySystem.group);
+  continuousSpace = createContinuousStarSystemSpace({
+    starSystem: state.starSystem,
+    initialPlanet: state.selectedWorld,
+    config: state.config,
+    names: state.names,
+    galaxy: state.selectedGalaxy,
+    wireframe: state.showWireframe
+  });
+  continuousSpace.setOnActiveBodyChange((body) => {
+    state.world = body.world;
+    if (body.type === "planet") state.selectedWorld = body.planetRef;
+    updateViewportHud();
+    populateSkyTargetSelect();
+    showToast(`Entered ${body.name} (${body.type === "moon" ? "Moon" : "Planet"}) gravity well`);
+  });
+  tierGroup.add(continuousSpace.group);
+  surfaceSkySystem = continuousSpace.skySystem;
 
-  // Position player at 6'1" (1.854 m) above local terrain at landing site (0, 0)
-  const groundY = Math.max(seaLevelM + 0.5, surfaceTerrainSampler(0, 0));
   if (animateCam) {
-    camera.position.set(0, groundY + FIRST_PERSON_EYE_HEIGHT_M, 0);
-    state.fpYaw = 0;
-    state.fpPitch = 0.14; // Gentle horizon-to-sky gaze so volumetric sky, sun, and moons frame naturally
-    state.altitudeM = FIRST_PERSON_EYE_HEIGHT_M;
-    updateFirstPersonLookTarget();
+    continuousSpace.placePlayerOnSurface(state.selectedWorld?.id || w.id, state.simTime, [0, 1, 0]);
+    continuousSpace.updateQuadtreeMeshes(true);
+    state.fpYaw = continuousSpace.fpYaw;
+    state.fpPitch = continuousSpace.fpPitch;
+    state.altitudeM = continuousSpace.altitudeM;
   }
 
-  // Evaluate initial sky & dynamic surface lighting immediately on frame 0
+  populateSkyTargetSelect();
   updateSurfaceSkyAndLighting(0);
 }
 
@@ -919,11 +866,14 @@ function updateSkyHudDisplay(sky) {
 
 function updateSurfaceSkyAndLighting(elapsedSec = 0) {
   if (!state.starSystem || !state.world) return;
-  const sky = computePlanetSurfaceSky(state.starSystem, state.selectedWorld, state.world, state.simTime);
-  state.surfaceSkyState = sky;
 
-  if (state.activeTier === "surface" && surfaceSkySystem) {
-    surfaceSkySystem.update(sky, camera, elapsedSec);
+  if (state.activeTier === "surface" && continuousSpace) {
+    const frame = continuousSpace.syncSceneToCamera(camera, state.simTime, elapsedSec);
+    const sky = frame.sky;
+    const atmoAlt = frame.atmoAltitudeFactor;
+    state.surfaceSkyState = sky;
+    state.altitudeM = frame.altitudeM;
+    surfaceSkySystem = continuousSpace.skySystem;
 
     const pStar = sky.primaryStar;
     const sunElev = pStar.elevationSin;
@@ -966,9 +916,9 @@ function updateSurfaceSkyAndLighting(elapsedSec = 0) {
     ambLight.intensity = 0.14 + dayFactor * 0.28;
 
     // Gentle aerial-perspective terrain fog (clears out at night and on airless worlds!)
-    if (sky.atmoParams.enabled && sky.atmoParams.densityFactor > 0.08) {
+    if (sky.atmoParams.enabled && sky.atmoParams.densityFactor > 0.08 && atmoAlt > 0.05) {
       const fogCol = new THREE.Color(0x040710).lerp(atmoCol.clone().multiplyScalar(0.55), dayFactor).lerp(new THREE.Color(0x4a2414), twilightFactor * 0.7);
-      const fogDensity = (0.0005 + (dayFactor * 0.0026 + twilightFactor * 0.0022) * Math.min(1.6, sky.atmoParams.densityFactor));
+      const fogDensity = (0.00035 + (dayFactor * 0.0016 + twilightFactor * 0.0015) * Math.min(1.6, sky.atmoParams.densityFactor)) * atmoAlt;
       if (!scene.fog) scene.fog = new THREE.FogExp2(fogCol.getHex(), fogDensity);
       else {
         scene.fog.color.copy(fogCol);
@@ -978,6 +928,8 @@ function updateSurfaceSkyAndLighting(elapsedSec = 0) {
       scene.fog = null;
     }
   } else if (state.activeTier === "world") {
+    const sky = computePlanetSurfaceSky(state.starSystem, state.selectedWorld, state.world, state.simTime);
+    state.surfaceSkyState = sky;
     // Orient World-tier sunlight & moons from shared ephemeris
     const pStar = sky.primaryStar;
     dirLight.position.set(pStar.inertialDir[0] * 36, pStar.inertialDir[1] * 36, pStar.inertialDir[2] * 36);
@@ -1826,6 +1778,30 @@ document.querySelectorAll("#sky-hud [data-day-phase]").forEach((btn) => {
   btn.addEventListener("click", () => jumpDayPhase(btn.dataset.dayPhase));
 });
 
+$("btn-sky-flyto")?.addEventListener("click", () => {
+  const id = $("sky-target-select")?.value;
+  if (!id) return;
+  if (state.activeTier !== "surface") enterFirstPersonSurface();
+  if (continuousSpace) {
+    setNavMode("free-fly");
+    continuousSpace.startAutopilotTo(id);
+    showToast("Autopilot engaged — flying through continuous space");
+  }
+});
+
+$("btn-sky-land")?.addEventListener("click", () => {
+  const id = $("sky-target-select")?.value;
+  if (state.activeTier !== "surface") enterFirstPersonSurface();
+  if (continuousSpace) {
+    continuousSpace.placePlayerOnSurface(id || continuousSpace.activeBody.id, state.simTime, [0, 1, 0]);
+    continuousSpace.updateQuadtreeMeshes(true);
+    state.fpYaw = continuousSpace.fpYaw;
+    state.fpPitch = continuousSpace.fpPitch;
+    setNavMode("first-person");
+    showToast(`Landed at 6'1" (1.854 m) on ${continuousSpace.activeBody.name}`);
+  }
+});
+
 document.querySelectorAll("[data-close]").forEach((btn) => {
   btn.addEventListener("click", () => $(btn.dataset.close).classList.remove("open"));
 });
@@ -1854,6 +1830,7 @@ $("btn-toggle-grid").addEventListener("click", (e) => {
 });
 $("btn-toggle-wire").addEventListener("click", (e) => {
   state.showWireframe = !state.showWireframe;
+  if (continuousSpace) continuousSpace.setWireframe(state.showWireframe);
   e.currentTarget.classList.toggle("active", state.showWireframe);
   rebuildActiveScene(false);
 });
@@ -2006,64 +1983,41 @@ function animate(now) {
     const moveU = (keysPressed.has("Space") || keysPressed.has("KeyE") || gp.up ? 1 : 0)
       - (keysPressed.has("ShiftLeft") || keysPressed.has("ShiftRight") || keysPressed.has("KeyQ") || gp.down ? 1 : 0);
 
-    if (state.navMode === "first-person" && state.activeTier === "surface" && surfaceTerrainSampler) {
-      const walkSpeed = 6.5 * state.playSpeed * dt;
-      camera.position.addScaledVector(fwd, moveF * walkSpeed);
-      camera.position.addScaledVector(right, moveR * walkSpeed);
-      camera.position.x = Math.max(-110, Math.min(110, camera.position.x));
-      camera.position.z = Math.max(-110, Math.min(110, camera.position.z));
-
-      const seaM = state.world.water.hasOcean ? 0.0 : -999;
-      const groundY = Math.max(seaM, surfaceTerrainSampler(camera.position.x, camera.position.z));
-      const targetEyeY = groundY + FIRST_PERSON_EYE_HEIGHT_M;
-
-      if (moveU > 0 && state.fpOnGround) {
-        state.fpVelY = 5.4;
-        state.fpOnGround = false;
-      }
-      const g = state.world.gravityMs2 || 9.81;
-      state.fpVelY -= g * dt;
-      camera.position.y += state.fpVelY * dt;
-      if (camera.position.y <= targetEyeY) {
-        camera.position.y = targetEyeY;
-        state.fpVelY = 0;
-        state.fpOnGround = true;
-      }
-      state.altitudeM = Math.max(FIRST_PERSON_EYE_HEIGHT_M, camera.position.y - groundY);
+    if (state.activeTier === "surface" && continuousSpace) {
+      // Unified Floating-Origin 360° Spherical Walking (6'1") & Seamless Surface <-> Atmosphere <-> Space Free-Fly!
+      continuousSpace.fpYaw = state.fpYaw;
+      continuousSpace.fpPitch = state.fpPitch;
+      if (moveF || moveR || moveU) continuousSpace.cancelAutopilot();
+      continuousSpace.stepMotion({
+        dt,
+        navMode: state.navMode,
+        moveF,
+        moveR,
+        moveU,
+        playSpeed: state.playSpeed,
+        simTimeSec: state.simTime
+      });
+      state.altitudeM = continuousSpace.altitudeM;
     } else {
-      // Seamless Free-Fly across Surface -> Atmosphere -> Space -> Star System -> Galaxy -> Universe
+      // Seamless Free-Fly across map/space tiers
       const flySpeed = 12.0 * state.playSpeed * dt;
       camera.position.addScaledVector(fwd3D, moveF * flySpeed);
       camera.position.addScaledVector(right, moveR * flySpeed);
       camera.position.y += moveU * flySpeed;
 
-      if (state.activeTier === "surface" && surfaceTerrainSampler) {
-        const groundY = surfaceTerrainSampler(camera.position.x, camera.position.z);
-        state.altitudeM = Math.max(0, camera.position.y - groundY);
-        // Seamless lift-off transition from upper atmosphere into Planetary Orbit!
-        if (state.altitudeM > 85) {
-          state.activeTier = "world";
-          rebuildActiveScene(false);
-          camera.position.set(0, 6.2, 7.2);
-          showToast("Entered Planetary Orbit — keep flying to explore the Star System & Galaxy");
-        }
-      } else {
-        const distFromOrigin = camera.position.length();
-        state.altitudeM = distFromOrigin * 1000;
-        // Seamless space tier transitions when flying far out
-        if (distFromOrigin > 48 && state.activeTier !== "overview") {
-          const order = ["overview", "quadrant", "galaxy", "star-system", "world"];
-          const idx = order.indexOf(state.activeTier);
-          if (idx > 0) {
-            transitionToTier(order[idx - 1]);
-            camera.position.set(0, 8, 16);
-            showToast(`Entered ${order[idx - 1].toUpperCase()} scale`);
-          }
+      const distFromOrigin = camera.position.length();
+      state.altitudeM = distFromOrigin * 1000;
+      if (distFromOrigin > 48 && state.activeTier !== "overview") {
+        const order = ["overview", "quadrant", "galaxy", "star-system", "world"];
+        const idx = order.indexOf(state.activeTier);
+        if (idx > 0) {
+          transitionToTier(order[idx - 1]);
+          camera.position.set(0, 8, 16);
+          showToast(`Entered ${order[idx - 1].toUpperCase()} scale`);
         }
       }
+      updateFirstPersonLookTarget();
     }
-
-    updateFirstPersonLookTarget();
 
     if (testModeGroup) {
       testModeGroup.position.copy(camera.position).addScaledVector(fwd3D, 3.2);
@@ -2077,9 +2031,13 @@ function animate(now) {
     $("play-alt-val").textContent = state.altitudeM < 1000 ? `${state.altitudeM.toFixed(2)} m` : `${(state.altitudeM / 1000).toFixed(1)} km`;
     $("play-lod-val").textContent = state.liveLod.label;
   } else {
-    controls.autoRotate = state.autoRotate;
-    controls.autoRotateSpeed = 0.85;
-    controls.update();
+    if (state.activeTier === "surface" && continuousSpace) {
+      continuousSpace.stepMotion({ dt, navMode: "orbit", moveF: 0, moveR: 0, moveU: 0, playSpeed: state.playSpeed, simTimeSec: state.simTime });
+    } else {
+      controls.autoRotate = state.autoRotate;
+      controls.autoRotateSpeed = 0.85;
+      controls.update();
+    }
   }
 
   // Shared Continuous Real-Time Simulation Clock (Orbits, Planet Rotation, Moons, Seasons)
@@ -2157,6 +2115,7 @@ window.__VUE_ENGINE__ = {
   get controls() { return controls; },
   get renderer() { return renderer; },
   get surfaceSkySystem() { return surfaceSkySystem; },
+  get continuousSpace() { return continuousSpace; },
   get MAP_TIERS() { return Array.from(MAP_TIERS); },
   setSimTime(sec) { state.simTime = Number(sec) || 0; updateSurfaceSkyAndLighting(performance.now() * 0.001); updateSkyHudDisplay(state.surfaceSkyState); },
   setSimTimeRate,

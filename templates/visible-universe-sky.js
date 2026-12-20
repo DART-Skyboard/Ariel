@@ -234,7 +234,8 @@ function createCelestialBackdrop(seed, galaxyTilt = [0.4, 0.2, 0.3]) {
       uSkyLuminance: { value: 0.0 },
       uAtmoDensity: { value: 1.0 },
       uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
-      uTwinkleTime: { value: 0.0 }
+      uTwinkleTime: { value: 0.0 },
+      uHorizonClipStrength: { value: 1.0 }
     },
     vertexShader: `
       attribute vec3 aColor;
@@ -244,13 +245,14 @@ function createCelestialBackdrop(seed, galaxyTilt = [0.4, 0.2, 0.3]) {
       uniform float uAtmoDensity;
       uniform float uPixelRatio;
       uniform float uTwinkleTime;
+      uniform float uHorizonClipStrength;
       varying vec3 vColor;
       varying float vAlpha;
 
       void main() {
         vec4 worldPos = modelMatrix * vec4(position, 1.0);
         vec3 dir = normalize(worldPos.xyz - cameraPosition);
-        float horizonClip = smoothstep(-0.02, 0.045, dir.y);
+        float horizonClip = mix(1.0, smoothstep(-0.03, 0.045, dir.y), uHorizonClipStrength);
 
         // Atmospheric extinction near horizon (Beer-Lambert)
         float airm = 1.0 / max(0.06, max(dir.y, 0.0) + 0.08);
@@ -509,9 +511,25 @@ export function createPlanetSurfaceSkySystem(starSystem, planet, world, galaxy =
   const tmpVec = new THREE.Vector3();
   const tmpColor = new THREE.Color();
 
-  function update(skyState, camera, elapsedSec = 0) {
+  const upQuat = new THREE.Quaternion();
+  const yAxis = new THREE.Vector3(0, 1, 0);
+  const localUpVec = new THREE.Vector3(0, 1, 0);
+
+  function update(skyState, camera, elapsedSec = 0, opts = {}) {
+    const atmoAlt = opts.atmoAltitudeFactor != null ? Math.max(0, Math.min(1, opts.atmoAltitudeFactor)) : 1.0;
+    const hide3DBodies = Boolean(opts.hideSkyProxies);
+
     // Keep sky centered on camera for infinite celestial parallax
     root.position.copy(camera.position);
+
+    // Align sky dome zenith (+Y) to the player's radial normal on the 360° spherical planet!
+    if (opts.localUp) {
+      localUpVec.set(opts.localUp[0], opts.localUp[1], opts.localUp[2]).normalize();
+      upQuat.setFromUnitVectors(yAxis, localUpVec);
+      root.quaternion.copy(upQuat);
+    } else {
+      root.quaternion.identity();
+    }
 
     // 1. Rotate inertial celestial backdrop into planet local horizon frame
     const b = skyState.celestialBasis;
@@ -524,10 +542,12 @@ export function createPlanetSurfaceSkySystem(starSystem, planet, world, galaxy =
     celestialFrame.quaternion.setFromRotationMatrix(basisMat);
 
     const atmo = skyState.atmoParams;
-    const skyLum = skyState.zenithVis.skyLuminance;
+    const skyLum = skyState.zenithVis.skyLuminance * atmoAlt;
+    const effDensity = atmo.densityFactor * atmoAlt;
     stars.material.uniforms.uSkyLuminance.value = skyLum;
-    stars.material.uniforms.uAtmoDensity.value = atmo.densityFactor;
+    stars.material.uniforms.uAtmoDensity.value = effDensity;
     stars.material.uniforms.uTwinkleTime.value = elapsedSec;
+    stars.material.uniforms.uHorizonClipStrength.value = atmoAlt;
 
     // 2. Update Volumetric Atmosphere Dome uniforms
     const u = dome.material.uniforms;
@@ -535,7 +555,7 @@ export function createPlanetSurfaceSkySystem(starSystem, planet, world, galaxy =
     u.uMieBeta.value.set(atmo.mieBeta[0], atmo.mieBeta[1], atmo.mieBeta[2]);
     u.uOzoneTint.value.set(atmo.ozoneTint[0], atmo.ozoneTint[1], atmo.ozoneTint[2]);
     u.uMieG.value = atmo.mieG;
-    u.uDensityFactor.value = atmo.densityFactor;
+    u.uDensityFactor.value = effDensity;
     u.uSunCount.value = Math.min(3, skyState.hostStars.length);
 
     // Subtle seasonal illumination tint (Summer slightly warmer, Winter slightly crisper)
@@ -588,7 +608,7 @@ export function createPlanetSurfaceSkySystem(starSystem, planet, world, galaxy =
     for (let i = 0; i < moonObjs.length; i++) {
       const obj = moonObjs[i];
       const m = skyState.moons[i];
-      if (!m || m.elevationSin < -0.10) {
+      if (hide3DBodies || !m || m.elevationSin < -0.10) {
         obj.mesh.visible = false;
         continue;
       }
@@ -618,7 +638,7 @@ export function createPlanetSurfaceSkySystem(starSystem, planet, world, galaxy =
     for (let i = 0; i < siblingObjs.length; i++) {
       const obj = siblingObjs[i];
       const sib = skyState.siblingPlanets[i];
-      if (!sib || sib.elevationSin < -0.04) {
+      if (hide3DBodies || !sib || sib.elevationSin < -0.04) {
         obj.mesh.visible = false;
         continue;
       }

@@ -30,6 +30,12 @@ import {
   computeStarSystemEphemeris,
   computePlanetSurfaceSky,
   computeTimeForDayPhase,
+  CUBE_FACES,
+  cubeFaceToUnitSphere,
+  computePlayableSphereRadiusM,
+  samplePlanetSurfaceRadius,
+  selectSphereQuadtreeLeaves,
+  buildSpherePatchMeshData,
   MANIFEST_SCHEMA,
   buildUniverseManifest,
   exportOpenUSD,
@@ -325,6 +331,71 @@ test("12. OrbitControls damping disabled & zero post-effects in map levels", () 
   assert.equal(appJs.includes("enableDamping = true"), false, "Must not enable OrbitControls damping");
   assert.equal(/EffectComposer|UnrealBloomPass|FilmPass|AfterimagePass/.test(appJs + skyJs), false, "Must have zero post-processing passes");
   assert.equal(/dartmeadow|articren|jots/i.test(skyJs), false, "Sky module must have zero JOTS coupling");
+});
+
+
+test("13. 360° Cube-Sphere Quadtree LOD radial subdivision & full-globe coverage", () => {
+  const cfg = createGlobalConfig();
+  const ov = generateUniverseOverview(cfg);
+  const quad = generateQuadrant(ov.cells[0], cfg);
+  const gal = generateGalaxy(quad.galaxies[0], cfg);
+  const sys = generateStarSystem(gal.starSystems[0], cfg);
+  const world = generateWorldDetail(sys.planets[0], cfg);
+
+  // Verify analytical cube-to-sphere unit length across all 6 faces
+  for (let f = 0; f < 6; f++) {
+    for (const u of [-1, -0.5, 0, 0.5, 1]) {
+      for (const v of [-1, 0, 1]) {
+        const p = cubeFaceToUnitSphere(f, u, v);
+        const len = Math.hypot(p[0], p[1], p[2]);
+        assert.ok(Math.abs(len - 1.0) < 1e-6, "Unit sphere mapping must have unit length");
+      }
+    }
+  }
+
+  const radiusM = computePlayableSphereRadiusM(world.radiusKm, false);
+  const sample = samplePlanetSurfaceRadius(world, [0, 1, 0], radiusM);
+  const camLocal = [0, sample.surfaceRadiusM + FIRST_PERSON_EYE_HEIGHT_M, 0];
+
+  const leaves = selectSphereQuadtreeLeaves(world, radiusM, camLocal, { maxLevel: 6, minLevel: 1, splitFactor: 2.1, maxLeaves: 96 });
+  assert.ok(leaves.length >= 24 && leaves.length <= 120, "Quadtree leaf count should stay compact and bounded");
+
+  const facesCovered = new Set(leaves.map((l) => l.face));
+  assert.equal(facesCovered.size, 6, "Full 360° planet must cover all 6 cube faces");
+
+  const nearLeaves = leaves.filter((l) => l.distanceM < radiusM * 0.35);
+  const farLeaves = leaves.filter((l) => l.distanceM > radiusM * 1.6);
+  assert.ok(nearLeaves.length > 0 && farLeaves.length > 0, "Must have both near and far-side patches");
+  const maxNearLvl = Math.max(...nearLeaves.map((l) => l.level));
+  const maxFarLvl = Math.max(...farLeaves.map((l) => l.level));
+  assert.ok(maxNearLvl >= 4, "Patches right under the camera must subdivide to high detail");
+  assert.ok(maxNearLvl > maxFarLvl, "Near patches must have higher LOD level than far-side patches");
+});
+
+test("14. Crack-free quadtree patch skirts, floating-origin precision & zero JOTS coupling", () => {
+  const cfg = createGlobalConfig();
+  const ov = generateUniverseOverview(cfg);
+  const quad = generateQuadrant(ov.cells[0], cfg);
+  const gal = generateGalaxy(quad.galaxies[0], cfg);
+  const sys = generateStarSystem(gal.starSystems[0], cfg);
+  const world = generateWorldDetail(sys.planets[0], cfg);
+  const radiusM = computePlayableSphereRadiusM(world.radiusKm, false);
+  const leaves = selectSphereQuadtreeLeaves(world, radiusM, [0, radiusM + 2, 0], { maxLevel: 5, minLevel: 1 });
+
+  const N = 12;
+  const mesh = buildSpherePatchMeshData(world, radiusM, leaves[0], N);
+  const expectedVerts = (N + 1) * (N + 1) + 4 * (N + 1);
+  assert.equal(mesh.vertexCount, expectedVerts, "Patch must include 4 crack-free edge skirts");
+  assert.equal(mesh.positions.length, expectedVerts * 3);
+  assert.ok(mesh.positions.every(Number.isFinite), "All patch vertices must be finite");
+  assert.ok(mesh.normals.every(Number.isFinite), "All patch normals must be finite");
+  assert.ok(mesh.indices.every((idx) => idx < expectedVerts), "All indices must be in bounds");
+
+  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
+  const spaceJs = fs.readFileSync(path.join(root, "templates/visible-universe-space.js"), "utf8");
+  const lodJs = fs.readFileSync(path.join(root, "templates/engine/visible-universe/sphere-lod.js"), "utf8");
+  assert.equal(/dartmeadow|articren|jots/i.test(spaceJs + lodJs), false, "Sphere LOD & space modules must have zero JOTS coupling");
+  assert.equal(lodJs.includes("Math.PI"), false, "sphere-lod.js must not use Math.PI");
 });
 
 console.log(`\nALL ${passed}/${passed} VISIBLE UNIVERSE ENGINE TESTS PASSED.`);
