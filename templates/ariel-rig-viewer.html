@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Character Viewer · Articren &amp; 3D Rig Studio</title>
-<meta name="description" content="Character Viewer: Articren &amp; 3D Rig Studio by DART Meadow. Inspect any Articren, its strand hair, animations and Skyboard.">
+<title>Tessera Rig Viewer</title>
+<meta name="description" content="Tessera Rig Viewer: Articren &amp; 3D Rig Studio by DART Meadow. Inspect any Articren, its strand hair, animations and Skyboard.">
 <style>
 :root{--bg:#eceef0;--panel:#ffffff;--fg:#1b2127;--mute:#5d6872;--line:#cfd5da;--accent:#1d6f8f;--accent-fg:#fff;--stage:#c9d1d8}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#12171b;--panel:#1b2228;--fg:#e4e9ed;--mute:#93a0aa;--line:#2d373f;--accent:#58b4d6;--accent-fg:#06171f;--stage:#232c33;color-scheme:dark}}
@@ -50,7 +50,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
 <div class="app">
   <div id="stage"><div id="bgmedia"></div><div id="npcbadges" hidden></div><div id="hint">Loading Ariel ... One finger orbits. Two fingers: pinch to dolly, drag to pan. Right-drag pans on desktop.</div></div>
   <div class="side">
-    <h1 class="brand">CHARACTER VIEWER<span>Articren &amp; 3D Rig Studio</span></h1>
+    <h1 class="brand">TESSERA RIG VIEWER<span>Articren &amp; 3D Rig Studio</span></h1>
     <a href="/" style="font-size:12px;color:var(--accent)">&larr; radicaldeepscale.com</a>
     <div id="build">Resolving the live game build ...</div>
     <div id="status">Starting ...</div>
@@ -59,6 +59,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
       <div class="row"><button id="loadboth" type="button" style="padding:11px 9px;font-size:15px">Load all</button><button id="clearscene" class="alt" type="button" style="padding:11px 9px;font-size:15px">Clear scene</button></div>
       <div class="note">Opens on Ariel with her Skyboard. Load Ariel, Load Emma or Load Anya clears the stage and brings that Articren in the outfit the game starts them in, standing on her Skyboard, with the strand hair solver. Load all spaces every Articren side by side, each on her Skyboard.</div>
       <div id="selbox" hidden><label>Selected character (tap one in the viewport)</label><div id="selpills" class="pills" role="group" aria-label="Selected character"></div></div>
+      <div class="row"><button id="indicatortoggle" class="alt" type="button" aria-pressed="true" title="Show or hide the selection ring, pointer line and overhead diamond">Selection indicators: on</button></div>
       <div class="row"><select id="bsel" aria-label="Skyboard template"><option value="B">Skyboard B</option><option value="A">Skyboard A</option><option value="C">Skyboard C (21 parts)</option><option value="R">Ariel's board</option></select><button id="boardtoggle" class="alt" type="button">Board: on</button></div>
       <div><label>Skyboard colours</label>
         <div class="row"><button id="shuffle" type="button">New colour scheme</button></div>
@@ -939,7 +940,7 @@ $('resetscheme').onclick=()=>{ cvHistPush(); const base=cloneCfg(freshBoardConfi
    Animation controls act on the selected character, or on both when "Apply to both" is on.
    AI NPC Mode drives the groups with the shared engine/npc-ai module (plain ES module, no Three.js
    dependency) so the same NPC architecture can be reused in Journey of the Skyboard. */
-const SB={sel:null,applyBoth:false,npc:false,debug:false,NPC:null,world:null,slots:new Map(),saved:null,
+const SB={indicators:true,sel:null,applyBoth:false,npc:false,debug:false,NPC:null,world:null,slots:new Map(),saved:null,
   pendingBoth:false,rings:new Map(),badges:new Map(),readT:0,marker:null,loadingBoth:false};
 const HINT_DEFAULT='One finger orbits. Two fingers: pinch to dolly, drag to pan. Right-drag pans on desktop.';
 const HINT_NPC='AI NPC Mode: tap a character to select it (tap again to poke), tap the grid to send the selected NPC there. One finger orbits.';
@@ -995,7 +996,7 @@ function sbFeetCentre(C,out){
 }
 function sbUpdateStem(){
   const s=sbSelected();
-  if(!s||!s.CHAR||!s.CHAR.root){ stem.visible=false; return; }
+  if(!s||!s.CHAR||!s.CHAR.root||!SB.indicators){ stem.visible=false; return; }
   stem.visible=true;
   if(!sbFeetCentre(s.CHAR,stem.position)) sbAnchorPos(s,stem.position);
   stem.position.y=0;
@@ -1097,7 +1098,7 @@ function sbTap(cx,cy){
 function sbShowMarker(x,z){
   if(!SB.marker){ SB.marker=noPick(new THREE.Mesh(new THREE.RingGeometry(0.10,0.16,32),new THREE.MeshBasicMaterial({color:0xffd166,transparent:true,opacity:0.95,depthWrite:false,side:THREE.DoubleSide})));
     SB.marker.rotation.x=-Math.PI/2; scene.add(SB.marker); }
-  SB.marker.position.set(x,0.015,z); SB.marker.visible=true; SB.markerT=simT;
+  SB.marker.position.set(x,0.015,z); SB.marker.visible=!!SB.indicators; SB.markerT=simT;
 }
 
 /* ---------- Apply to both ---------- */
@@ -1369,6 +1370,19 @@ function sbAfterMixers(dt){
   if(SB.npc){ sbNpcLook(dt); sbDebugUpdate(); sbBadges(); SB.readT+=dt; if(SB.readT>0.2){ SB.readT=0; sbReadout(); } }
   sbUpdateStem();
 }
+/* Selection indicators toggle: hides the floor ring, pointer line, overhead diamond and the NPC target marker.
+   The choice is kept in localStorage and re-applied every frame, so it survives character switches, board toggles, Load all and AI NPC Mode. */
+const INDICATOR_KEY='tesseraRigViewer.selectionIndicators';
+function setIndicators(on){
+  SB.indicators=!!on;
+  try{ localStorage.setItem(INDICATOR_KEY,SB.indicators?'on':'off'); }catch(e){}
+  const b=$('indicatortoggle'); if(b){ b.textContent='Selection indicators: '+(SB.indicators?'on':'off'); b.setAttribute('aria-pressed',SB.indicators?'true':'false'); b.classList.toggle('on',!SB.indicators); }
+  if(!SB.indicators){ stem.visible=false; if(SB.marker) SB.marker.visible=false; }
+  else sbUpdateStem();
+}
+try{ if(localStorage.getItem(INDICATOR_KEY)==='off') SB.indicators=false; }catch(e){}
+$('indicatortoggle').onclick=()=>setIndicators(!SB.indicators);
+setIndicators(SB.indicators);
 window.__sandbox=SB;
 
 /* ---------- frame loop: the same order as the game's flight loop ---------- */
