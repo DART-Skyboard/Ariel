@@ -2344,6 +2344,33 @@ function hitTest(clientX, clientY) {
   return hits.length > 0 ? hits[0].object : null;
 }
 
+/** Touch slop radius (CSS px) so a fingertip on a phone still lands on small clusters, stars and planets. */
+const TOUCH_PICK_SLOP_PX = 22;
+
+/**
+ * Touch-tolerant pick: exact ray first, then rings of sample rays around the fingertip.
+ * Returns the pickable hit on the nearest ring, or null.
+ */
+function hitTestTouch(clientX, clientY, slop = TOUCH_PICK_SLOP_PX) {
+  const direct = hitTest(clientX, clientY);
+  if (direct || !(slop > 0)) return direct;
+  let best = null, bestD = Infinity;
+  for (const r of [slop * 0.4, slop * 0.7, slop]) {
+    const steps = r < slop * 0.5 ? 8 : 16;
+    for (let i = 0; i < steps; i++) {
+      const a = (i / steps) * Math.PI * 2 + (r === slop * 0.7 ? Math.PI / 16 : 0);
+      const h = hitTest(clientX + Math.cos(a) * r, clientY + Math.sin(a) * r);
+      if (h && r < bestD) { best = h; bestD = r; }
+    }
+    if (best) break; // nearest ring wins
+  }
+  return best;
+}
+
+function isTouchLikePointer(type) {
+  return type === "touch" || type === "pen";
+}
+
 canvas.addEventListener("pointerdown", (e) => {
   if (state.navMode !== "orbit") {
     fpDragging = true;
@@ -2389,11 +2416,13 @@ canvas.addEventListener("pointermove", (e) => {
 });
 
 let tapStart = null;
-canvas.addEventListener("pointerdown", (e) => { tapStart = { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId }; }, true);
+canvas.addEventListener("pointerdown", (e) => { tapStart = { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId, type: e.pointerType }; }, true);
 
 function wasShortTap(e) {
   if (!tapStart) return true;
-  return Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) <= 7;
+  // Fingers jitter more than a mouse; allow a little more travel for touch taps.
+  const tol = isTouchLikePointer(tapStart.type) ? 16 : 7;
+  return Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) <= tol;
 }
 
 /**
@@ -2452,10 +2481,14 @@ function pickGridCellFromTap(clientX, clientY) {
   };
 }
 
+let suppressClickUntil = 0;
+
 canvas.addEventListener("click", (e) => {
   if (state.navMode !== "orbit") return;
+  if (performance.now() < suppressClickUntil) return; // click that belongs to a touch double-tap drill-down
   if (!wasShortTap(e)) return; // orbit drag, not a tap
-  const hit = hitTest(e.clientX, e.clientY);
+  const touchTap = tapStart ? isTouchLikePointer(tapStart.type) : (e.pointerType ? isTouchLikePointer(e.pointerType) : false);
+  const hit = touchTap ? hitTestTouch(e.clientX, e.clientY) : hitTest(e.clientX, e.clientY);
   if (!hit || !hit.userData?.entity) {
     const cell = pickGridCellFromTap(e.clientX, e.clientY);
     if (cell) {
@@ -2481,17 +2514,95 @@ canvas.addEventListener("click", (e) => {
   renderInspector();
 });
 
-canvas.addEventListener("dblclick", (e) => {
-  if (state.navMode !== "orbit") return;
-  const hit = hitTest(e.clientX, e.clientY);
-  if (!hit || !hit.userData?.entity) return;
+/** Selects the picked entity and flies one tier deeper. Returns true if it drilled. */
+function drillIntoHit(hit) {
+  if (!hit || !hit.userData?.entity) return false;
   const { pickType, entity } = hit.userData;
   if (pickType === "cell") { state.selectedCell = entity; transitionToTier("quadrant"); }
   else if (pickType === "galaxy") { state.selectedGalaxy = entity; transitionToTier("galaxy"); }
   else if (pickType === "star-system") { state.selectedStarSystem = entity; transitionToTier("star-system"); }
   else if (pickType === "world") { state.selectedWorld = entity; transitionToTier("world"); }
   else if (pickType === "surface") enterFirstPersonSurface();
+  else return false;
+  return true;
+}
+
+let lastSyntheticDoubleTapAt = -1e9;
+
+canvas.addEventListener("dblclick", (e) => {
+  if (state.navMode !== "orbit") return;
+  // Android Chrome / desktop touch screens may still synthesize dblclick after our pointer double-tap.
+  if (performance.now() - lastSyntheticDoubleTapAt < 800) return;
+  const touchLike = isTouchLikePointer(e.pointerType) || (window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+  drillIntoHit(touchLike ? hitTestTouch(e.clientX, e.clientY) : hitTest(e.clientX, e.clientY));
 });
+
+/* Custom touch double-tap drill-down.
+ * iOS WebKit (Safari and Chrome for iOS) does not reliably fire dblclick for
+ * touch on a canvas that OrbitControls marks touch-action: none, so two short,
+ * low-movement, single-finger taps are detected from pointer events directly. */
+const DOUBLE_TAP_MS = 400;
+const DOUBLE_TAP_PX = 40;
+const SINGLE_TAP_MAX_MS = 500;
+const SINGLE_TAP_MOVE_PX = 16;
+const activeTouchPointers = new Set();
+let touchGestureMulti = false;
+let touchDown = null;
+let lastTouchTap = null; // { t, x, y, hit }
+
+function onTouchPointerDown(e) {
+  if (!isTouchLikePointer(e.pointerType)) return;
+  activeTouchPointers.add(e.pointerId);
+  if (activeTouchPointers.size > 1) {
+    touchGestureMulti = true; // pinch / two-finger pan: never a tap
+    lastTouchTap = null;
+    return;
+  }
+  touchGestureMulti = false;
+  touchDown = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), moved: 0 };
+}
+
+function onTouchPointerMove(e) {
+  if (touchDown && e.pointerId === touchDown.id) {
+    touchDown.moved = Math.max(touchDown.moved, Math.hypot(e.clientX - touchDown.x, e.clientY - touchDown.y));
+  }
+}
+
+function onTouchPointerEnd(e, cancelled) {
+  if (!isTouchLikePointer(e.pointerType)) return;
+  if (!activeTouchPointers.has(e.pointerId)) return;
+  activeTouchPointers.delete(e.pointerId);
+  const down = touchDown;
+  if (activeTouchPointers.size > 0) return; // wait for all fingers to lift
+  const multi = touchGestureMulti;
+  touchGestureMulti = false;
+  touchDown = null;
+  if (cancelled || multi || !down || down.id !== e.pointerId) { lastTouchTap = null; return; }
+  if (state.navMode !== "orbit") { lastTouchTap = null; return; }
+  const now = performance.now();
+  if (now - down.t > SINGLE_TAP_MAX_MS || down.moved > SINGLE_TAP_MOVE_PX) { lastTouchTap = null; return; }
+  const x = e.clientX, y = e.clientY;
+  const prev = lastTouchTap;
+  if (prev && now - prev.t <= DOUBLE_TAP_MS && Math.hypot(x - prev.x, y - prev.y) <= DOUBLE_TAP_PX) {
+    lastTouchTap = null;
+    let hit = hitTestTouch(x, y) || hitTestTouch(prev.x, prev.y);
+    // Finger shifted off the asset between taps: fall back to what the first tap landed on.
+    if (!hit && prev.hit) hit = prev.hit;
+    if (hit && drillIntoHit(hit)) {
+      lastSyntheticDoubleTapAt = performance.now();
+      suppressClickUntil = performance.now() + 600;
+      hoverTip.style.display = "none";
+    }
+    return;
+  }
+  lastTouchTap = { t: now, x, y, hit: hitTestTouch(x, y) };
+}
+
+canvas.addEventListener("pointerdown", onTouchPointerDown, true);
+canvas.addEventListener("pointermove", onTouchPointerMove, true);
+canvas.addEventListener("pointerup", (e) => onTouchPointerEnd(e, false), true);
+canvas.addEventListener("pointercancel", (e) => onTouchPointerEnd(e, true), true);
+window.addEventListener("pointerup", (e) => { if (e.target !== canvas) onTouchPointerEnd(e, false); }, true);
 
 /* ── UI & Touch Pad Wire-Up ───────────────────────────────────────── */
 
@@ -2941,6 +3052,8 @@ window.__VUE_ENGINE__ = {
   get state() { return state; },
   get controls() { return controls; },
   get renderer() { return renderer; },
+  get camera() { return camera; },
+  get pickables() { return pickables; },
   get surfaceSkySystem() { return surfaceSkySystem; },
   get continuousSpace() { return continuousSpace; },
   get MAP_TIERS() { return Array.from(MAP_TIERS); },
