@@ -122,11 +122,13 @@ export function createContinuousStarSystemSpace({ starSystem, initialPlanet, con
       const mWorld = generateWorldDetail({
         id: m.id,
         name: m.name,
-        worldStyle: mi % 3 === 1 ? "ice" : "crater",
+        isMoon: true,
+        seed: m.seed,
+        worldStyle: m.worldStyle || (mi % 3 === 1 ? "ice" : "crater"),
         radiusKm: m.radiusKm,
         gravityMs2: Number(((m.radiusKm / 6371) * 9.81).toFixed(2)),
-        pressureAtm: mi % 3 === 1 ? 0.08 : 0.0,
-        hasOcean: false,
+        pressureAtm: m.pressureAtm != null ? m.pressureAtm : (mi % 3 === 1 ? 0.08 : 0.0),
+        hasOcean: Boolean(m.hasOcean),
         axialTilt: 0.08,
         axialTiltDeg: 4.6,
         rotationPeriodHours: Number((m.orbitalPeriodDays * 24).toFixed(1)),
@@ -357,7 +359,34 @@ export function createContinuousStarSystemSpace({ starSystem, initialPlanet, con
     updateEphemerisPositions(simTimeSec);
     const target = bodyById.get(bodyId) || activeBody;
     if (target.id !== activeBody.id) activateBody(target);
-    const u = normalize3(unitDir);
+    let u = normalize3(unitDir);
+    // Ocean worlds: land the 6'1" walker on dry ground (spiral search) instead of a flat sea surface
+    if (activeBody.world?.water?.hasOcean) {
+      const isDry = (d) => {
+        const smp = samplePlanetSurfaceRadius(activeBody.world, d, activeBody.radiusM, 0.01);
+        return smp.terrainRadiusM > smp.seaRadiusM + 1.2;
+      };
+      if (!isDry(u)) {
+        const ref = Math.abs(u[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+        const t1 = normalize3(cross3(ref, u));
+        const t2 = normalize3(cross3(u, t1));
+        let found = null;
+        for (let ring = 1; ring <= 40 && !found; ring++) {
+          const ang = ring * 0.035;
+          for (let k = 0; k < 16; k++) {
+            const th = (k / 16) * 6.2831853 + ring * 0.4;
+            const c = Math.cos(th) * ang, sn = Math.sin(th) * ang;
+            const d = normalize3([
+              u[0] + t1[0] * c + t2[0] * sn,
+              u[1] + t1[1] * c + t2[1] * sn,
+              u[2] + t1[2] * c + t2[2] * sn
+            ]);
+            if (isDry(d)) { found = d; break; }
+          }
+        }
+        if (found) u = found;
+      }
+    }
     const s = samplePlanetSurfaceRadius(activeBody.world, u, activeBody.radiusM, 0.01);
     const rEye = s.surfaceRadiusM + FIRST_PERSON_EYE_HEIGHT_M;
     playerPos[0] = activeBody.pos[0] + u[0] * rEye;

@@ -67,6 +67,7 @@ export function buildUniverseManifest(state) {
       }))
     },
     customNames: cleanState.customNames || {},
+    authoring: cleanState.authoring || config.authoring || null,
     focus: {
       tier: cleanState.activeTier || "overview",
       selectedCellId: cleanState.selectedCell?.id || null,

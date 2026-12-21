@@ -38,6 +38,17 @@ import {
   buildSpherePatchMeshData,
   MANIFEST_SCHEMA,
   buildUniverseManifest,
+  createAuthoringState,
+  getAuthoring,
+  reseedEntity,
+  addGalaxyCluster,
+  addGalaxy,
+  addStarSystem,
+  addPlanet,
+  addMoon,
+  makeHabitable,
+  setWorldStyleOverride,
+  HABITABLE_ATMOSPHERE_COMPOSITION,
   exportOpenUSD,
   buildProceduralPlanetMeshData,
   exportGLB,
@@ -396,6 +407,182 @@ test("14. Crack-free quadtree patch skirts, floating-origin precision & zero JOT
   const lodJs = fs.readFileSync(path.join(root, "templates/engine/visible-universe/sphere-lod.js"), "utf8");
   assert.equal(/dartmeadow|articren|jots/i.test(spaceJs + lodJs), false, "Sphere LOD & space modules must have zero JOTS coupling");
   assert.equal(lodJs.includes("Math.PI"), false, "sphere-lod.js must not use Math.PI");
+});
+
+
+test('15. Per-cell cluster addition & quadrant reseeding without mutating sibling quadrants', () => {
+  const cfg = createGlobalConfig();
+  const base = generateUniverseOverview(cfg);
+  const cellA = base.cells.find((c) => c.regionType !== 'GALAXY_CLUSTER') || base.cells[10];
+  const cellB = base.cells.find((c) => c.id !== cellA.id && c.id !== base.cells[11].id) ;
+  const qBBefore = JSON.stringify(generateQuadrant(cellB, cfg).galaxies);
+  const clustersBefore = base.clusters.length;
+  const added = addGalaxyCluster(cfg, cellA.id);
+  const after = generateUniverseOverview(cfg);
+  assert.equal(after.clusters.length, clustersBefore + 1, 'Added cluster appears in overview');
+  assert.ok(after.clusters.some((c) => c.id === added.id && c.cellId === cellA.id), 'Added cluster belongs to selected cell');
+  assert.equal(after.cells.find((c) => c.id === cellA.id).regionType, 'GALAXY_CLUSTER');
+  const qABefore = generateQuadrant(cellA, cfg);
+  reseedEntity(cfg, cellA.id);
+  const ov2 = generateUniverseOverview(cfg);
+  assert.notEqual(ov2.cells.find((c) => c.id === cellA.id).seed, base.cells.find((c) => c.id === cellA.id).seed, 'Quadrant reseed changes the cell seed');
+  const qAAfter = generateQuadrant(ov2.cells.find((c) => c.id === cellA.id), cfg);
+  assert.notEqual(qAAfter.seed, qABefore.seed, 'Quadrant reseed changes quadrant galaxies seed');
+  assert.notEqual(JSON.stringify(qAAfter.galaxies.map((g) => g.name + g.type)), JSON.stringify(qABefore.galaxies.map((g) => g.name + g.type)), 'Quadrant reseed yields a new galaxy variation');
+  const cellB2 = ov2.cells.find((c) => c.id === cellB.id);
+  assert.equal(JSON.stringify(generateQuadrant(cellB2, cfg).galaxies), qBBefore, 'Sibling quadrant untouched by reseed/cluster addition');
+  for (const c of base.cells) {
+    if (c.id === cellA.id) continue;
+    assert.equal(ov2.cells.find((x) => x.id === c.id).seed, c.seed, 'Other cells keep their seeds');
+  }
+});
+
+test('16. Adding & reseeding galaxies, star systems, planets, and moons', () => {
+  const cfg = createGlobalConfig();
+  const ov = generateUniverseOverview(cfg);
+  const cell = ov.cells.find((c) => c.id === ov.defaultCellId) || ov.cells[0];
+  const q0 = generateQuadrant(cell, cfg);
+  const gAdd = addGalaxy(cfg, cell.id);
+  const q1 = generateQuadrant(cell, cfg);
+  assert.equal(q1.galaxies.length, q0.galaxies.length + 1, 'Added galaxy appears in quadrant');
+  assert.ok(q1.galaxies.some((g) => g.id === gAdd.id && g.added), 'Added galaxy flagged');
+  assert.deepEqual(q1.galaxies.slice(0, q0.galaxies.length).map((g) => g.seed), q0.galaxies.map((g) => g.seed), 'Existing galaxies unchanged by addition');
+
+  const target = q1.galaxies[1];
+  const siblingBefore = JSON.stringify(q1.galaxies[2]);
+  const galBefore = generateGalaxy(target, cfg);
+  reseedEntity(cfg, target.id);
+  const q2 = generateQuadrant(cell, cfg);
+  const target2 = q2.galaxies.find((g) => g.id === target.id);
+  assert.notEqual(target2.seed, target.seed, 'Reseed Galaxy changes selected galaxy seed');
+  assert.equal(JSON.stringify(q2.galaxies.find((g) => g.id === q1.galaxies[2].id)), siblingBefore, 'Sibling galaxy untouched');
+  const galAfter = generateGalaxy(target2, cfg);
+  assert.notEqual(galAfter.seed, galBefore.seed, 'Reseeded galaxy regenerates its star systems');
+
+  const sysAdd = addStarSystem(cfg, target2.id);
+  const gal3 = generateGalaxy(target2, cfg);
+  assert.equal(gal3.starSystems.length, galAfter.starSystems.length + 1, 'Added star system appears in galaxy');
+  const sysRef = gal3.starSystems[0];
+  const sysBefore = generateStarSystem(sysRef, cfg);
+  const otherSysRef = gal3.starSystems[1];
+  const otherBefore = JSON.stringify(generateStarSystem(otherSysRef, cfg).planets);
+  reseedEntity(cfg, sysRef.id);
+  const sysAfter = generateStarSystem(sysRef, cfg);
+  assert.notEqual(sysAfter.seed, sysBefore.seed, 'Reseed Star System changes system seed');
+  assert.notEqual(JSON.stringify(sysAfter.planets.map((p) => [p.worldStyle, p.radiusKm, p.orbitAU])), JSON.stringify(sysBefore.planets.map((p) => [p.worldStyle, p.radiusKm, p.orbitAU])), 'Reseed Star System yields new planets/orbits');
+  assert.equal(JSON.stringify(generateStarSystem(otherSysRef, cfg).planets), otherBefore, 'Sibling star system untouched');
+
+  const pAdd = addPlanet(cfg, sysRef.id);
+  let sys = generateStarSystem(sysRef, cfg);
+  assert.ok(sys.planets.some((p) => p.id === pAdd.id && p.added), 'Added planet appears in star system');
+  const planet = sys.planets[0];
+  const planetSibling = JSON.stringify(sys.planets[1]);
+  const wBefore = generateWorldDetail(planet, cfg).seed;
+  reseedEntity(cfg, planet.id);
+  sys = generateStarSystem(sysRef, cfg);
+  const planet2 = sys.planets.find((p) => p.id === planet.id);
+  assert.notEqual(generateWorldDetail(planet2, cfg).seed, wBefore, 'Reseed Body changes planet terrain seed');
+  assert.equal(JSON.stringify(sys.planets.find((p) => p.id === sys.planets[1].id)), planetSibling, 'Sibling planet untouched');
+
+  const mAdd = addMoon(cfg, planet.id, false);
+  sys = generateStarSystem(sysRef, cfg);
+  const host = sys.planets.find((p) => p.id === planet.id);
+  const moon = host.moons.find((m) => m.id === mAdd.id);
+  assert.ok(moon && moon.added, 'Added moon orbits selected planet');
+  const moonSeedBefore = moon.seed;
+  reseedEntity(cfg, moon.id);
+  sys = generateStarSystem(sysRef, cfg);
+  const moon2 = sys.planets.find((p) => p.id === planet.id).moons.find((m) => m.id === mAdd.id);
+  assert.notEqual(moon2.seed, moonSeedBefore, 'Reseed Body changes moon seed');
+  const moonBefore = { ...moon, seed: moonSeedBefore, isMoon: true, moons: [] };
+  const mwBefore = generateWorldDetail(moonBefore, { ...cfg, authoring: { ...cfg.authoring, seedOverrides: {} } });
+  const mw = generateWorldDetail({ ...moon2, isMoon: true, moons: [] }, cfg);
+  assert.notEqual(mw.seed, mwBefore.seed, 'Moon world detail uses reseeded moon seed');
+  const sampleA = mw.terrainHeight(0.3, 0.5, 0.8, 0.01);
+  const sampleB = mwBefore.terrainHeight(0.3, 0.5, 0.8, 0.01);
+  assert.notEqual(sampleA, sampleB, 'Reseeded moon terrain differs');
+});
+
+test('17. Make Habitable on a planet and a moon, persisted through Save/Load & Export', () => {
+  const cfg = createGlobalConfig();
+  const ov = generateUniverseOverview(cfg);
+  const cell = ov.cells.find((c) => c.id === ov.defaultCellId) || ov.cells[0];
+  const q = generateQuadrant(cell, cfg);
+  const gal = generateGalaxy(q.galaxies[0], cfg);
+  let sys = generateStarSystem(gal.starSystems[0], cfg);
+  const planet = sys.planets.find((p) => p.worldStyle !== 'lush') || sys.planets[0];
+  const hostWithMoon = sys.planets.find((p) => p.moons.length > 0) || sys.planets[0];
+  const mAdd = addMoon(cfg, hostWithMoon.id, true);
+  makeHabitable(cfg, planet.id, true);
+  sys = generateStarSystem(gal.starSystems[0], cfg);
+  const pRef = sys.planets.find((p) => p.id === planet.id);
+  const pw = generateWorldDetail(pRef, cfg);
+  for (const [label, w] of [['planet', pw]]) {
+    assert.equal(w.worldStyle, 'lush', label + ' habitable worldStyle lush');
+    assert.equal(w.water.hasOcean, true, label + ' hasOcean');
+    assert.ok(Math.abs(w.atmosphere.pressureAtm - 1.0) < 0.05, label + ' ~1 atm');
+    assert.equal(w.atmosphere.enabled, true, label + ' atmosphere enabled');
+    assert.equal(w.atmosphere.composition, HABITABLE_ATMOSPHERE_COMPOSITION, label + ' breathable composition');
+    assert.equal(w.habitable, true);
+  }
+  assert.equal(pRef.worldStyle, 'lush', 'Planet ref reflects habitable style');
+  const moonRef = sys.planets.find((p) => p.id === hostWithMoon.id).moons.find((m) => m.id === mAdd.id);
+  assert.ok(moonRef && moonRef.habitable, 'Added habitable moon flagged');
+  const mw = generateWorldDetail({ id: moonRef.id, name: moonRef.name, isMoon: true, seed: moonRef.seed, worldStyle: moonRef.worldStyle, radiusKm: moonRef.radiusKm, pressureAtm: moonRef.pressureAtm, hasOcean: moonRef.hasOcean, moons: [] }, cfg);
+  assert.equal(mw.worldStyle, 'lush', 'moon habitable worldStyle lush');
+  assert.equal(mw.water.hasOcean, true, 'moon hasOcean');
+  assert.ok(Math.abs(mw.atmosphere.pressureAtm - 1.0) < 0.05, 'moon ~1 atm');
+  assert.equal(mw.atmosphere.composition, HABITABLE_ATMOSPHERE_COMPOSITION, 'moon breathable composition');
+
+  // Save/Load round trip through the manifest (Save writes buildUniverseManifest JSON)
+  const manifest = buildUniverseManifest({ config: cfg, customNames: {}, authoring: cfg.authoring, starSystem: sys });
+  const json = JSON.parse(JSON.stringify(manifest));
+  assert.ok(json.authoring, 'Export manifest includes authoring layer');
+  const loaded = createGlobalConfig({ projectName: json.projectName, ...json.globals, authoring: json.authoring });
+  assert.deepEqual(loaded.authoring.worldOverrides[planet.id], cfg.authoring.worldOverrides[planet.id], 'Planet habitability survives Save/Load');
+  const sysL = generateStarSystem(gal.starSystems[0], loaded);
+  const pwL = generateWorldDetail(sysL.planets.find((p) => p.id === planet.id), loaded);
+  assert.equal(pwL.worldStyle, 'lush');
+  assert.equal(pwL.atmosphere.composition, HABITABLE_ATMOSPHERE_COMPOSITION);
+  const moonL = sysL.planets.find((p) => p.id === hostWithMoon.id).moons.find((m) => m.id === mAdd.id);
+  assert.ok(moonL && moonL.habitable && moonL.worldStyle === 'lush' && moonL.hasOcean === true, 'Habitable added moon survives Save/Load');
+  assert.equal(sysL.planets.length, sys.planets.length, 'Added planets survive Save/Load');
+
+  // Biome cycling + revert
+  setWorldStyleOverride(cfg, planet.id, 'volcanic');
+  assert.equal(generateWorldDetail(generateStarSystem(gal.starSystems[0], cfg).planets.find((p) => p.id === planet.id), cfg).worldStyle, 'volcanic');
+});
+
+test('18. Surface micro-terrain relief at 6 ft 1 in scale + authoring module hygiene', () => {
+  const cfg = createGlobalConfig();
+  const ov = generateUniverseOverview(cfg);
+  const q = generateQuadrant(ov.cells.find((c) => c.id === ov.defaultCellId) || ov.cells[0], cfg);
+  const gal = generateGalaxy(q.galaxies[0], cfg);
+  const sys = generateStarSystem(gal.starSystems[0], cfg);
+  let checked = 0;
+  for (const p of sys.planets) {
+    if (p.hasOcean) continue;
+    const w = generateWorldDetail(p, cfg);
+    const R = computePlayableSphereRadiusM(p.radiusKm, false);
+    let mn = Infinity, mx = -Infinity;
+    for (let i = -20; i <= 20; i++) {
+      const s = samplePlanetSurfaceRadius(w, [i * 3 / R, 1, 0], R, 0.004);
+      mn = Math.min(mn, s.terrainRadiusM); mx = Math.max(mx, s.terrainRadiusM);
+    }
+    assert.ok(mx - mn > 1.0, p.name + ' has visible local relief over 120 m (' + (mx - mn).toFixed(2) + ' m)');
+    checked++;
+  }
+  assert.ok(checked > 0, 'At least one dry planet checked');
+  const leaves = selectSphereQuadtreeLeaves(generateWorldDetail(sys.planets[0], cfg), 1500, [0, 1502, 0], { maxLevel: 6 });
+  const leaf = leaves.sort((a, b) => b.level - a.level)[0];
+  const mesh = buildSpherePatchMeshData(generateWorldDetail(sys.planets[0], cfg), 1500, leaf, 12);
+  assert.ok(mesh.normals.every(Number.isFinite) && mesh.colors.every((c) => Number.isFinite(c) && c >= 0 && c <= 1), 'FD normals & shaded colors finite');
+  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
+  const authJs = fs.readFileSync(path.join(root, 'templates/engine/visible-universe/authoring.js'), 'utf8');
+  assert.equal(/dartmeadow|articren|jots/i.test(authJs), false, 'authoring.js zero JOTS coupling');
+  assert.equal(authJs.includes('Math.PI'), false, 'authoring.js no Math.PI');
+  const hier = fs.readFileSync(path.join(root, 'templates/engine/visible-universe/hierarchy.js'), 'utf8');
+  assert.equal(hier.includes('Math.PI'), false, 'hierarchy.js no Math.PI');
 });
 
 console.log(`\nALL ${passed}/${passed} VISIBLE UNIVERSE ENGINE TESTS PASSED.`);

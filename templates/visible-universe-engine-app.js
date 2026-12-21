@@ -32,7 +32,20 @@ import {
   exportOpenUSD,
   buildProceduralPlanetMeshData,
   exportGLB,
-  generateEngineImporters
+  generateEngineImporters,
+  getAuthoring,
+  serializeAuthoring,
+  reseedEntity,
+  addGalaxyCluster,
+  addGalaxy,
+  addStarSystem,
+  addPlanet,
+  addMoon,
+  makeHabitable,
+  setWorldStyleOverride,
+  isHabitable,
+  createAuthoringState,
+  AUTHORING_WORLD_STYLES
 } from "./engine/visible-universe/index.js";
 import { createPlanetSurfaceSkySystem } from "./visible-universe-sky.js";
 import { createContinuousStarSystemSpace } from "./visible-universe-space.js";
@@ -60,6 +73,7 @@ const state = {
   showDust: true,
   autoRotate: false,
   simPaused: false,
+  authorBodyId: null, // Planet or moon targeted by the tier authoring controls
   simTime: 0, // Shared continuous simulation clock (seconds)
   simTimeRate: 1, // 1x Real-Time by default (0=Pause, 1, 60, 600, 3600)
   simTimeInitializedWorldId: null,
@@ -380,6 +394,7 @@ function rebuildActiveScene(animateCam = true) {
 
   const skyHud = $("sky-hud");
   if (skyHud) skyHud.classList.toggle("visible", state.activeTier === "surface" || state.activeTier === "world");
+  syncSurfaceHudDock();
 
   updateViewportHud();
   renderInspector();
@@ -911,9 +926,11 @@ function updateSurfaceSkyAndLighting(elapsedSec = 0) {
     const nightSkyCol = new THREE.Color(0x0b1428);
     hemiLight.color.copy(nightSkyCol).lerp(atmoCol, dayFactor * 0.85).lerp(sunsetCol, twilightFactor * 0.45);
     hemiLight.groundColor.setHex(dayFactor > 0.2 ? 0x1e2430 : 0x070a12);
-    hemiLight.intensity = 0.22 + dayFactor * 0.68 + twilightFactor * 0.24;
+    // Lower ambient/hemisphere fill on the surface keeps crisp directional sunlight contrast on terrain relief
+    hemiLight.intensity = 0.14 + dayFactor * 0.40 + twilightFactor * 0.18;
     ambLight.color.copy(hemiLight.color);
-    ambLight.intensity = 0.14 + dayFactor * 0.28;
+    ambLight.intensity = 0.07 + dayFactor * 0.13;
+    dirLight.intensity = dayFactor * 3.05 + twilightFactor * 0.75;
 
     // Gentle aerial-perspective terrain fog (clears out at night and on airless worlds!)
     if (sky.atmoParams.enabled && sky.atmoParams.densityFactor > 0.08 && atmoAlt > 0.05) {
@@ -1012,6 +1029,38 @@ function quickTravelSelected() {
   else showToast("Already standing on planetary terrain (6'1\" eye height)");
 }
 
+/* ── Unified Surface / Flight HUD Dock ────────────────────────────── */
+
+function syncSurfaceHudDock() {
+  const dock = $("surface-hud-dock");
+  if (!dock) return;
+  const skyVisible = state.activeTier === "surface" || state.activeTier === "world";
+  dock.classList.toggle("visible", state.playMode || skyVisible);
+  const bar = $("hud-action-bar");
+  if (bar) bar.hidden = !state.playMode;
+  const toggle = $("btn-hud-dock-toggle");
+  if (toggle) {
+    const collapsed = dock.classList.contains("collapsed");
+    toggle.textContent = collapsed ? "SKY & TARGETS ▸" : "SKY & TARGETS ▾";
+    toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  }
+  const bb = $("bottom-bar");
+  if (bb) bb.style.display = (state.playMode || skyVisible) ? "none" : "";
+}
+
+function syncVisualViewportGap() {
+  const vv = window.visualViewport;
+  let gap = 0;
+  if (vv) gap = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+  document.documentElement.style.setProperty("--vv-gap", gap.toFixed(1) + "px");
+}
+if (window.visualViewport) {
+  window.visualViewport.addEventListener("resize", syncVisualViewportGap);
+  window.visualViewport.addEventListener("scroll", syncVisualViewportGap);
+}
+window.addEventListener("resize", syncVisualViewportGap);
+syncVisualViewportGap();
+
 function setNavMode(mode) {
   state.navMode = mode;
   state.playMode = mode !== "orbit";
@@ -1022,6 +1071,7 @@ function setNavMode(mode) {
   $("btn-walk-fp").classList.toggle("play-active", mode === "first-person");
   $("play-hud").classList.toggle("visible", state.playMode);
   $("touch-pad").classList.toggle("visible", state.playMode);
+  syncSurfaceHudDock();
 
   if (testModeGroup) {
     disposeGroup(testModeGroup);
@@ -1111,6 +1161,282 @@ function updateViewportHud() {
   });
 }
 
+
+/* ── Per-Tier Procedural Authoring (add / reseed / make habitable) ──── */
+
+function findBodyRef(bodyId) {
+  if (!bodyId || !state.starSystem) return null;
+  for (const p of state.starSystem.planets || []) {
+    if (p.id === bodyId) return { ref: p, type: "planet", planet: p };
+    for (const m of p.moons || []) if (m.id === bodyId) return { ref: m, type: "moon", planet: p };
+  }
+  return null;
+}
+
+function currentAuthorBodyId() {
+  if (state.activeTier === "surface" && continuousSpace?.activeBody?.id) return continuousSpace.activeBody.id;
+  if (state.authorBodyId && findBodyRef(state.authorBodyId)) return state.authorBodyId;
+  return state.selectedWorld?.id || null;
+}
+
+/** Regenerates every tier from the persistent authoring layer while keeping the current selection. */
+function refreshAuthoredUniverse(opts = {}) {
+  const cfg = state.config;
+  getAuthoring(cfg);
+  const cellId = state.selectedCell?.id;
+  const galId = state.selectedGalaxy?.id;
+  const sysId = state.selectedStarSystem?.id;
+  const worldId = state.selectedWorld?.id;
+  const activeBodyId = state.activeTier === "surface" ? continuousSpace?.activeBody?.id : null;
+  state.overview = generateUniverseOverview(cfg, state.names);
+  state.selectedCell = state.overview.cells.find((c) => c.id === cellId) || state.overview.cells[0];
+  state.quadrant = generateQuadrant(state.selectedCell, cfg, state.names);
+  state.selectedGalaxy = state.quadrant.galaxies.find((g) => g.id === galId) || state.quadrant.galaxies[0];
+  state.galaxy = generateGalaxy(state.selectedGalaxy, cfg, state.names);
+  state.selectedStarSystem = state.galaxy.starSystems.find((x) => x.id === sysId) || state.galaxy.starSystems[0];
+  state.starSystem = generateStarSystem(state.selectedStarSystem, cfg, state.names);
+  const prevSel = findBodyRef(worldId);
+  state.selectedWorld = prevSel ? (prevSel.type === "planet" ? prevSel.ref : prevSel.planet) : state.starSystem.planets[0];
+  if (prevSel && prevSel.type === "moon") state.selectedMoon = prevSel.ref;
+  else state.selectedMoon = null;
+  const authorFound = state.authorBodyId ? findBodyRef(state.authorBodyId) : null;
+  let detailRef = prevSel && prevSel.type === "moon" ? moonDetailRef(prevSel.ref) : state.selectedWorld;
+  if (authorFound && authorFound.type === "moon" && state.activeTier !== "surface") {
+    detailRef = moonDetailRef(authorFound.ref);
+    state.selectedMoon = authorFound.ref;
+  }
+  state.world = generateWorldDetail(detailRef, cfg, state.names);
+  if (state.authorBodyId && !findBodyRef(state.authorBodyId)) state.authorBodyId = null;
+  rebuildActiveScene(Boolean(opts.animateCam));
+  if (activeBodyId && state.activeTier === "surface" && continuousSpace && continuousSpace.bodies.some((b) => b.id === activeBodyId)) {
+    continuousSpace.placePlayerOnSurface(activeBodyId, state.simTime, [0, 1, 0]);
+    continuousSpace.updateQuadtreeMeshes(true);
+    state.fpYaw = continuousSpace.fpYaw;
+    state.fpPitch = continuousSpace.fpPitch;
+    populateSkyTargetSelect();
+  }
+}
+
+function moonDetailRef(m) {
+  return {
+    ...m,
+    isMoon: true,
+    moons: []
+  };
+}
+
+function selectAuthorBody(bodyId) {
+  const found = findBodyRef(bodyId);
+  if (!found) return;
+  state.authorBodyId = bodyId;
+  if (state.activeTier === "surface" && continuousSpace) {
+    continuousSpace.placePlayerOnSurface(bodyId, state.simTime, [0, 1, 0]);
+    continuousSpace.updateQuadtreeMeshes(true);
+    state.fpYaw = continuousSpace.fpYaw;
+    state.fpPitch = continuousSpace.fpPitch;
+    state.world = continuousSpace.activeBody.world;
+    populateSkyTargetSelect();
+    updateViewportHud();
+    renderInspector();
+    return;
+  }
+  if (found.type === "planet") {
+    state.selectedWorld = found.ref;
+    state.selectedMoon = null;
+  } else {
+    state.selectedWorld = found.planet;
+    state.selectedMoon = found.ref;
+  }
+  state.world = generateWorldDetail(found.type === "moon" ? moonDetailRef(found.ref) : found.ref, state.config, state.names);
+  if (state.activeTier === "world") rebuildActiveScene(false);
+  else { updateViewportHud(); renderInspector(); }
+}
+
+function authoringPanelHtml() {
+  const tier = state.activeTier;
+  const cfg = state.config;
+  const a = getAuthoring(cfg);
+  const btn = (id, label, cls = "", title = "") => `<button class="auth-btn ${cls}" id="${id}" title="${escapeHtml(title)}">${label}</button>`;
+  let title = "";
+  let body = "";
+  if (tier === "overview") {
+    const c = state.selectedCell;
+    title = `OVERVIEW · CELL ${escapeHtml(c?.displayCode || "")}`;
+    body = `<div class="auth-grid">
+      ${btn("auth-add-cluster", "+ ADD GALAXY CLUSTER", "add", "Add a new procedural galaxy cluster inside the selected cubic cell")}
+      ${btn("auth-reseed-quadrant", "⟳ RESEED QUADRANT", "", "Fresh seed variation for the selected cubic cell / quadrant only")}
+    </div>
+    <div class="auth-note">Selected cell: <b>${escapeHtml(c?.name || "")}</b> · ${escapeHtml(c?.regionType || "")}${c?.addedClusterCount ? ` · +${c.addedClusterCount} added cluster(s)` : ""}${c?.reseeded ? " · reseeded" : ""}. Other cells stay untouched.</div>`;
+  } else if (tier === "quadrant") {
+    const g = state.selectedGalaxy;
+    title = `QUADRANT ${escapeHtml(state.quadrant?.quadrantCode || "")} · ${state.quadrant?.galaxies.length || 0} GALAXIES`;
+    body = `<div class="auth-grid">
+      ${btn("auth-add-galaxy", "+ ADD GALAXY", "add", "Procedurally generate and add a new galaxy into this quadrant")}
+      ${btn("auth-reseed-galaxy", "⟳ RESEED GALAXY", "", "New seed iteration for the selected galaxy only (shape, arms, star systems, planets)")}
+    </div>
+    <div class="auth-note">Selected galaxy: <b>${escapeHtml(g?.name || "")}</b> · ${escapeHtml(g?.type || "")} · ${g?.arms || 0} arms${g?.added ? " · added" : ""}</div>`;
+  } else if (tier === "galaxy") {
+    const s = state.selectedStarSystem;
+    title = `GALAXY · ${escapeHtml(state.galaxy?.name || "")}`;
+    body = `<div class="auth-grid">
+      ${btn("auth-add-system", "+ ADD STAR SYSTEM", "add", "Add a new procedural star system inside this galaxy")}
+      ${btn("auth-reseed-system", "⟳ RESEED STAR SYSTEM", "", "New seed variation for the selected star system only")}
+    </div>
+    <div class="auth-note">Selected star system: <b>${escapeHtml(s?.name || "")}</b> · ${s?.planetCount ?? 0} worlds${s?.added ? " · added" : ""}</div>`;
+  } else {
+    const sys = state.starSystem;
+    const bodyId = currentAuthorBodyId();
+    const found = findBodyRef(bodyId);
+    const hab = bodyId ? isHabitable(cfg, bodyId) : false;
+    const styleNow = found ? (found.type === "moon" ? (state.world?.id === bodyId ? state.world.worldStyle : found.ref.worldStyle) : found.ref.worldStyle) : "";
+    const rows = [];
+    for (const p of sys?.planets || []) {
+      rows.push(`<div class="auth-body ${bodyId === p.id ? "active" : ""}" data-author-body="${escapeHtml(p.id)}"><span>●</span><span>${escapeHtml(p.name)}</span><span style="color:#94a3b8">${escapeHtml(p.worldStyle || "")}</span>${isHabitable(cfg, p.id) ? `<span class="auth-tag">HABITABLE</span>` : ""}</div>`);
+      for (const m of p.moons || []) {
+        rows.push(`<div class="auth-body moon ${bodyId === m.id ? "active" : ""}" data-author-body="${escapeHtml(m.id)}"><span>☾</span><span>${escapeHtml(m.name)}</span><span style="color:#94a3b8">${escapeHtml(m.worldStyle || "")}</span>${isHabitable(cfg, m.id) ? `<span class="auth-tag">HABITABLE</span>` : ""}</div>`);
+      }
+    }
+    title = `${tier === "star-system" ? "STAR SYSTEM" : tier === "world" ? "WORLD" : "SURFACE"} · ${escapeHtml(sys?.name || "")}`;
+    body = `<div class="auth-grid">
+      ${btn("auth-reseed-system", "⟳ RESEED STAR SYSTEM", "", "New stars, planets & orbits for this system only")}
+      ${btn("auth-add-planet", "+ ADD PLANET", "add", "Add a new procedural planet to this star system")}
+    </div>
+    <div class="auth-note" style="margin-top:4px">Select a planet or moon to author it:</div>
+    <div class="auth-body-list">${rows.join("")}</div>
+    <div class="auth-note">Target body: <b>${escapeHtml(found?.ref.name || bodyId || "none")}</b>${found ? ` (${found.type})` : ""}</div>
+    <div class="auth-grid">
+      ${btn("auth-reseed-body", "⟳ RESEED BODY", "", "Regenerate this planet or moon terrain / seed variation")}
+      ${btn("auth-add-moon", "+ ADD MOON", "add", "Add a new procedural moon orbiting the selected planet")}
+      ${btn("auth-add-hab-moon", "+ ADD HABITABLE MOON", "add hab", "Add a new moon and make it habitable immediately")}
+      ${btn("auth-make-habitable", hab ? "✓ HABITABLE (REVERT)" : "🌱 MAKE HABITABLE", "hab" + (hab ? " on" : ""), "Lush habitable world: breathable N₂/O₂ atmosphere ~1 atm, liquid ocean, vegetation")}
+    </div>
+    <div class="field-row"><span class="field-label">Biome</span>
+      <select class="field-select" id="auth-biome-select">
+        ${[["lush", "Lush (Habitable)"], ["mesa", "Mesa"], ["volcanic", "Volcanic"], ["ice", "Ice"], ["crater", "Crater"]].map(([v, l]) => `<option value="${v}" ${styleNow === v ? "selected" : ""}>${l}</option>`).join("")}
+      </select></div>`;
+  }
+  const edits = Object.keys(a.seedOverrides).length + a.addedClusters.length +
+    [a.addedGalaxies, a.addedSystems, a.addedPlanets, a.addedMoons].reduce((n, m) => n + Object.values(m).reduce((k, l) => k + l.length, 0), 0) +
+    Object.keys(a.worldOverrides).length;
+  return `<div class="insp-section" id="authoring-panel">
+    <div class="insp-sec-title">TIER AUTHORING · ${title}</div>
+    ${body}
+    <div class="auth-note">Authoring edits saved: ${edits} (persisted in Save / Load &amp; Exports)</div>
+  </div>`;
+}
+
+function bindAuthoringPanel() {
+  const on = (id, fn) => { const el = $(id); if (el) el.addEventListener("click", fn); };
+  on("auth-add-cluster", () => {
+    const c = state.selectedCell;
+    if (!c) return;
+    const e = addGalaxyCluster(state.config, c.id);
+    refreshAuthoredUniverse();
+    showToast(`Added galaxy cluster ${e.id} inside ${c.displayCode}`);
+  });
+  on("auth-reseed-quadrant", () => {
+    const c = state.selectedCell;
+    if (!c) return;
+    reseedEntity(state.config, c.id);
+    refreshAuthoredUniverse();
+    state.selectedGalaxy = state.quadrant.galaxies[0];
+    showToast(`Reseeded quadrant ${c.displayCode} (${state.quadrant.galaxies.length} galaxies)`);
+  });
+  on("auth-add-galaxy", () => {
+    const c = state.selectedCell;
+    if (!c) return;
+    const e = addGalaxy(state.config, c.id);
+    refreshAuthoredUniverse();
+    const g = state.quadrant.galaxies.find((x) => x.id === e.id);
+    if (g) { state.selectedGalaxy = g; rebuildActiveScene(false); }
+    showToast(`Added galaxy ${g?.name || e.id}`);
+  });
+  on("auth-reseed-galaxy", () => {
+    const g = state.selectedGalaxy;
+    if (!g) return;
+    reseedEntity(state.config, g.id);
+    refreshAuthoredUniverse();
+    showToast(`Reseeded galaxy ${state.selectedGalaxy?.name || g.id}`);
+  });
+  on("auth-add-system", () => {
+    const g = state.selectedGalaxy;
+    if (!g) return;
+    const e = addStarSystem(state.config, g.id);
+    refreshAuthoredUniverse();
+    const s = state.galaxy.starSystems.find((x) => x.id === e.id);
+    if (s) { state.selectedStarSystem = s; renderInspector(); }
+    showToast(`Added star system ${s?.name || e.id}`);
+  });
+  on("auth-reseed-system", () => {
+    const s = state.selectedStarSystem;
+    if (!s) return;
+    reseedEntity(state.config, s.id);
+    state.authorBodyId = null;
+    refreshAuthoredUniverse();
+    showToast(`Reseeded star system ${state.starSystem?.name || s.id} (${state.starSystem.planets.length} worlds)`);
+  });
+  on("auth-add-planet", () => {
+    const s = state.selectedStarSystem;
+    if (!s) return;
+    const e = addPlanet(state.config, s.id);
+    refreshAuthoredUniverse();
+    state.authorBodyId = e.id;
+    renderInspector();
+    showToast(`Added planet ${findBodyRef(e.id)?.ref.name || e.id}`);
+  });
+  const planetForMoonAdd = () => {
+    const f = findBodyRef(currentAuthorBodyId());
+    return f ? f.planet : state.selectedWorld;
+  };
+  on("auth-add-moon", () => {
+    const p = planetForMoonAdd();
+    if (!p) return;
+    const e = addMoon(state.config, p.id, false);
+    refreshAuthoredUniverse();
+    state.authorBodyId = e.id;
+    renderInspector();
+    showToast(`Added moon ${findBodyRef(e.id)?.ref.name || e.id} around ${p.name}`);
+  });
+  on("auth-add-hab-moon", () => {
+    const p = planetForMoonAdd();
+    if (!p) return;
+    const e = addMoon(state.config, p.id, true);
+    refreshAuthoredUniverse();
+    state.authorBodyId = e.id;
+    renderInspector();
+    showToast(`Added habitable moon ${findBodyRef(e.id)?.ref.name || e.id} around ${p.name}`);
+  });
+  on("auth-reseed-body", () => {
+    const id = currentAuthorBodyId();
+    if (!id) return;
+    reseedEntity(state.config, id);
+    state.authorBodyId = id;
+    refreshAuthoredUniverse();
+    showToast(`Reseeded ${findBodyRef(id)?.ref.name || id}`);
+  });
+  on("auth-make-habitable", () => {
+    const id = currentAuthorBodyId();
+    if (!id) return;
+    const was = isHabitable(state.config, id);
+    makeHabitable(state.config, id, !was);
+    state.authorBodyId = id;
+    refreshAuthoredUniverse();
+    showToast(was ? `Reverted habitability of ${findBodyRef(id)?.ref.name || id}` : `${findBodyRef(id)?.ref.name || id} is now a lush habitable world (1.0 atm, oceans)`);
+  });
+  const biome = $("auth-biome-select");
+  if (biome) biome.addEventListener("change", (e) => {
+    const id = currentAuthorBodyId();
+    if (!id) return;
+    setWorldStyleOverride(state.config, id, e.target.value);
+    state.authorBodyId = id;
+    refreshAuthoredUniverse();
+    showToast(`${findBodyRef(id)?.ref.name || id} biome set to ${e.target.value}`);
+  });
+  inspectorEl.querySelectorAll("[data-author-body]").forEach((el) => {
+    el.addEventListener("click", () => selectAuthorBody(el.dataset.authorBody));
+  });
+}
+
 /* ── Dynamic Side Inspector Rendering (All 8 Rail Tabs) ───────────── */
 
 function currentSelectionInfo() {
@@ -1149,6 +1475,7 @@ function renderInspector() {
     const sel = currentSelectionInfo();
     inspectorEl.innerHTML = `
       <div class="insp-header"><span>GALAXY EXPLORER</span><span>⌃</span></div>
+      ${authoringPanelHtml()}` + `
       <div class="insp-section">
         <button class="scale-card ${state.activeTier === "overview" ? "active" : ""}" data-tier="overview">
           <svg viewBox="0 0 24 24"><path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/><path d="M3 7l9 5 9-5M12 12v10"/></svg>
@@ -1278,6 +1605,7 @@ function renderInspector() {
     });
     const qt = $("btn-quick-travel");
     if (qt) qt.addEventListener("click", quickTravelSelected);
+    bindAuthoringPanel();
     return;
   }
 
@@ -1508,6 +1836,7 @@ function getExportSnapshot() {
   return {
     config: state.config,
     customNames: state.names.serialize(),
+    authoring: serializeAuthoring(getAuthoring(state.config)),
     activeTier: state.activeTier,
     selectedCell: state.selectedCell,
     selectedGalaxy: state.selectedGalaxy,
@@ -1593,6 +1922,9 @@ function loadProjectFromFile(file) {
         });
       }
       if (data.customNames) state.names.load(data.customNames);
+      const loadedAuth = data.authoring || data.globals?.authoring;
+      if (loadedAuth) state.config.authoring = createAuthoringState(loadedAuth);
+      state.authorBodyId = null;
       regenerateUniverse();
       showToast(`Loaded project: ${state.config.projectName}`);
     } catch (_) {
@@ -1733,6 +2065,10 @@ $("btn-load").addEventListener("click", () => $("file-load-input").click());
 $("file-load-input").addEventListener("change", (e) => {
   if (e.target.files?.[0]) loadProjectFromFile(e.target.files[0]);
   e.target.value = "";
+});
+$("btn-hud-dock-toggle")?.addEventListener("click", () => {
+  $("surface-hud-dock")?.classList.toggle("collapsed");
+  syncSurfaceHudDock();
 });
 $("btn-walk-fp").addEventListener("click", () => {
   if (state.navMode === "first-person") setNavMode("orbit");

@@ -86,6 +86,22 @@ function hexToRgb01(hex) {
   return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
 }
 
+function shadeTerrainColor(rgb, slope, hNorm, world, micro) {
+  // Slope + altitude contrast: steep faces expose darker rock/cliff strata, ridges catch light,
+  // valley floors collect slightly darker soil; high-frequency grain breaks up flat color bands.
+  const cliff = [rgb[0] * 0.42 + 0.04, rgb[1] * 0.40 + 0.04, rgb[2] * 0.38 + 0.04];
+  const steep = clamp((slope - 0.02) / 0.22, 0, 1);
+  const steepS = steep * steep * (3 - 2 * steep);
+  let r = rgb[0] + (cliff[0] - rgb[0]) * steepS;
+  let g = rgb[1] + (cliff[1] - rgb[1]) * steepS;
+  let b = rgb[2] + (cliff[2] - rgb[2]) * steepS;
+  const alt = clamp((hNorm + 0.01) / 0.06, 0, 1);
+  const ridgeLight = 1.0 + (alt - 0.45) * 0.52 * (1 - steepS * 0.6);
+  const grain = 1.0 + micro * 0.24;
+  const k = ridgeLight * grain;
+  return [clamp(r * k, 0, 1), clamp(g * k, 0, 1), clamp(b * k, 0, 1)];
+}
+
 function biomeColorForHeight(world, hNorm, ny) {
   const pal = world?.palette || {};
   const seaLevel = world?.water?.hasOcean ? (Number(world.water.seaLevelNorm) || 0) : -1.0;
@@ -195,6 +211,12 @@ export function buildSpherePatchMeshData(world, planetRadiusM, patch, gridRes = 
   const [ox, oy, oz] = patch.centerOffset;
   const spacing = clamp(0.16 / (1 << Math.min(patch.level, 6)), 0.004, 0.16);
   const skirtDropM = clamp(patch.patchArcSize * 0.09, 1.4, planetRadiusM * 0.045);
+  const reliefScale = planetRadiusM * 0.42;
+  const hNorms = new Float32Array(surfaceVertCount);
+  const units = new Float32Array(surfaceVertCount * 3);
+  // Finite-difference step (~0.9 vertex spacing) on the actual displaced surface
+  const stepM = Math.max(0.35, (patch.patchArcSize / N) * 0.9);
+  const eps = stepM / Math.max(1, planetRadiusM);
 
   // 1. Populate surface grid vertices (local to patch.centerOffset for jitter-free Float32 precision)
   for (let j = 0; j <= N; j++) {
@@ -211,6 +233,9 @@ export function buildSpherePatchMeshData(world, planetRadiusM, patch, gridRes = 
       normals[idx]     = unit[0];
       normals[idx + 1] = unit[1];
       normals[idx + 2] = unit[2];
+      const vi = j * stride + i;
+      hNorms[vi] = s.heightNorm;
+      units[vi * 3] = unit[0]; units[vi * 3 + 1] = unit[1]; units[vi * 3 + 2] = unit[2];
       const rgb = biomeColorForHeight(world, s.heightNorm, unit[1]);
       colors[idx]     = rgb[0];
       colors[idx + 1] = rgb[1];
@@ -287,6 +312,38 @@ export function buildSpherePatchMeshData(world, planetRadiusM, patch, gridRes = 
     indices[p++] = b; indices[p++] = sa; indices[p++] = sb;
   }
 
+  // 4a. Sharp surface normals from central finite differences of the actual displaced surface
+  //     (captures micro-relief that the patch triangulation may undersample, seam-consistent across patches).
+  const fdN = new Float32Array(surfaceVertCount * 3);
+  for (let v = 0; v < surfaceVertCount; v++) {
+    const ux = units[v * 3], uy = units[v * 3 + 1], uz = units[v * 3 + 2];
+    // Build tangent basis
+    let ax = 0, ay = 1, az = 0;
+    if (Math.abs(uy) > 0.9) { ax = 1; ay = 0; }
+    let t1x = ay * uz - az * uy, t1y = az * ux - ax * uz, t1z = ax * uy - ay * ux;
+    let l1 = Math.hypot(t1x, t1y, t1z) || 1; t1x /= l1; t1y /= l1; t1z /= l1;
+    const t2x = uy * t1z - uz * t1y, t2y = uz * t1x - ux * t1z, t2z = ux * t1y - uy * t1x;
+    const rAt = (dx, dy, dz) => {
+      const px = ux + dx, py = uy + dy, pz = uz + dz;
+      const pl = Math.hypot(px, py, pz) || 1;
+      const d = [px / pl, py / pl, pz / pl];
+      const rr = samplePlanetSurfaceRadius(world, d, planetRadiusM, spacing).terrainRadiusM;
+      return [d[0] * rr, d[1] * rr, d[2] * rr];
+    };
+    const pa = rAt(t1x * eps, t1y * eps, t1z * eps);
+    const pb = rAt(-t1x * eps, -t1y * eps, -t1z * eps);
+    const pc = rAt(t2x * eps, t2y * eps, t2z * eps);
+    const pd = rAt(-t2x * eps, -t2y * eps, -t2z * eps);
+    const e1x = pa[0] - pb[0], e1y = pa[1] - pb[1], e1z = pa[2] - pb[2];
+    const e2x = pc[0] - pd[0], e2y = pc[1] - pd[1], e2z = pc[2] - pd[2];
+    let nx = e1y * e2z - e1z * e2y;
+    let ny = e1z * e2x - e1x * e2z;
+    let nz = e1x * e2y - e1y * e2x;
+    if (nx * ux + ny * uy + nz * uz < 0) { nx = -nx; ny = -ny; nz = -nz; }
+    const nl = Math.hypot(nx, ny, nz) || 1;
+    fdN[v * 3] = nx / nl; fdN[v * 3 + 1] = ny / nl; fdN[v * 3 + 2] = nz / nl;
+  }
+
   // 4. Compute smooth analytical terrain normals across surface vertices
   const accN = new Float32Array(totalVerts * 3);
   for (let t = 0; t < surfaceTris * 3; t += 3) {
@@ -303,12 +360,34 @@ export function buildSpherePatchMeshData(world, planetRadiusM, patch, gridRes = 
   for (let v = 0; v < surfaceVertCount; v++) {
     const k = v * 3;
     const l = Math.hypot(accN[k], accN[k + 1], accN[k + 2]);
+    let gx = fdN[k], gy = fdN[k + 1], gz = fdN[k + 2];
     if (l > 1e-8) {
-      normals[k] = accN[k] / l;
-      normals[k + 1] = accN[k + 1] / l;
-      normals[k + 2] = accN[k + 2] / l;
+      // Blend geometric patch normal with finite-difference normal (favor FD for crisp micro-relief)
+      gx = gx * 0.72 + (accN[k] / l) * 0.28;
+      gy = gy * 0.72 + (accN[k + 1] / l) * 0.28;
+      gz = gz * 0.72 + (accN[k + 2] / l) * 0.28;
     }
+    const gl = Math.hypot(gx, gy, gz) || 1;
+    normals[k] = gx / gl; normals[k + 1] = gy / gl; normals[k + 2] = gz / gl;
+    // Slope + altitude + grain vertex color contrast
+    const ux = units[v * 3], uy = units[v * 3 + 1], uz = units[v * 3 + 2];
+    const ndotu = clamp(normals[k] * ux + normals[k + 1] * uy + normals[k + 2] * uz, -1, 1);
+    const slope = 1 - ndotu;
+    const micro = Math.sin((ux * 731.7 + uy * 419.3 + uz * 557.1) * 1.0) * Math.sin(ux * 1291.1 - uz * 877.9 + uy * 353.3);
+    const shaded = shadeTerrainColor([colors[k], colors[k + 1], colors[k + 2]], slope, hNorms[v], world, micro);
+    colors[k] = shaded[0]; colors[k + 1] = shaded[1]; colors[k + 2] = shaded[2];
   }
+  // Skirts inherit shaded border colors (slightly darker)
+  let sv2 = surfaceVertCount;
+  const reskirt = (surfIdx) => {
+    const si = surfIdx * 3, di = sv2 * 3;
+    colors[di] = colors[si] * 0.86; colors[di + 1] = colors[si + 1] * 0.86; colors[di + 2] = colors[si + 2] * 0.86;
+    sv2++;
+  };
+  for (let i = 0; i <= N; i++) reskirt(i);
+  for (let i = 0; i <= N; i++) reskirt(N * stride + i);
+  for (let j = 0; j <= N; j++) reskirt(j * stride);
+  for (let j = 0; j <= N; j++) reskirt(j * stride + N);
 
   return {
     key: patch.key,

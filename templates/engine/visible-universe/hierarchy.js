@@ -21,6 +21,67 @@ import {
   clamp
 } from "./prng.js";
 import { createGlobalConfig, isPluginEnabled } from "./globals.js";
+import {
+  seedOverrideFor,
+  getWorldOverride,
+  HABITABLE_ATMOSPHERE_COMPOSITION
+} from "./authoring.js";
+
+function authOf(config) {
+  return (config && config.authoring) || null;
+}
+function mixSeed(base, override) {
+  return override == null ? base : hashString("override:" + (override >>> 0), ((base >>> 0) ^ (override >>> 0)) >>> 0);
+}
+
+/** Promotes reseeded cells and injects user-added galaxy clusters into the overview grid. */
+function applyOverviewAuthoring(cells, clusters, config) {
+  const a = authOf(config);
+  if (!a) return;
+  const byId = new Map(cells.map((c) => [c.id, c]));
+  for (const cell of cells) {
+    if (seedOverrideFor(config, cell.id) != null) {
+      cell.reseeded = true;
+      if (cell.regionType !== "GALAXY_CLUSTER") {
+        cell.regionType = "GALAXY_CLUSTER";
+        cell.objectCount = Math.max(cell.objectCount, Math.round(900 + cell.density * 900));
+        const rng = mulberry32(cell.seed);
+        clusters.push({
+          id: cell.id + "-cl",
+          cellId: cell.id,
+          pos: [cell.pos[0], cell.pos[1], cell.pos[2]],
+          density: Math.max(0.7, cell.density),
+          radius: 0.12,
+          hue: rng() < 0.45 ? "blue" : rng() < 0.78 ? "violet" : "gold"
+        });
+      }
+    }
+  }
+  for (const add of (a.addedClusters || [])) {
+    const cell = byId.get(add.cellId);
+    if (!cell) continue;
+    const rng = mulberry32((add.seed >>> 0) || 1);
+    if (cell.regionType !== "GALAXY_CLUSTER") {
+      cell.regionType = "GALAXY_CLUSTER";
+      cell.objectCount = Math.max(cell.objectCount, 1200);
+    }
+    cell.addedClusterCount = (cell.addedClusterCount || 0) + 1;
+    clusters.push({
+      id: add.id,
+      cellId: cell.id,
+      added: true,
+      pos: [
+        cell.pos[0] + (rng() - 0.5) * 0.07,
+        cell.pos[1] + (rng() - 0.5) * 0.07,
+        cell.pos[2] + (rng() - 0.5) * 0.07
+      ],
+      density: 0.72 + rng() * 0.25,
+      radius: 0.09 + rng() * 0.08,
+      hue: rng() < 0.4 ? "gold" : rng() < 0.72 ? "violet" : "blue"
+    });
+  }
+}
+
 
 /* ── Procedural Naming + Custom Name Override Registry ────────────── */
 
@@ -154,7 +215,7 @@ export function generateUniverseOverview(configInput, nameRegistry = null) {
         else if (density <= config.universe.voidThreshold) regionType = "VOID_REGION";
 
         const codes = formatCellId(gx, gy, gz, div);
-        const cellSeed = hashString(`${config.universe.seed}:${codes.id}`, baseSeed);
+        const cellSeed = mixSeed(hashString(`${config.universe.seed}:${codes.id}`, baseSeed), seedOverrideFor(config, codes.id));
         const rng = mulberry32(cellSeed);
         const proceduralLabel = proceduralName(rng, regionType === "VOID_REGION" ? "Void" : "Cluster");
 
@@ -248,6 +309,8 @@ export function generateUniverseOverview(configInput, nameRegistry = null) {
     });
   }
 
+  applyOverviewAuthoring(cells, clusters, config);
+
   // Default featured cell near the volumetric center (matches mockup highlight!)
   const centerIdx = Math.floor(div / 2) * div * div + Math.floor(div / 2) * div + Math.floor(div / 2);
   const defaultCell = cells[centerIdx] || cells[0];
@@ -276,7 +339,7 @@ export function generateQuadrant(cell, configInput, nameRegistry = null) {
   const config = configInput || createGlobalConfig();
   const baseSeed = parseSeed(config.universe.seed);
   const cellId = typeof cell === "string" ? cell : cell.id;
-  const qSeed = hashString(`${config.universe.seed}:quadrant:${cellId}`, baseSeed);
+  const qSeed = mixSeed(hashString(`${config.universe.seed}:quadrant:${cellId}`, baseSeed), seedOverrideFor(config, cellId));
   const rng = mulberry32(qSeed);
 
   const density = typeof cell === "object" && cell.density != null ? cell.density : 0.65;
@@ -315,6 +378,27 @@ export function generateQuadrant(cell, configInput, nameRegistry = null) {
     });
   }
 
+  // Per-galaxy local seed overrides (Reseed Galaxy) - siblings untouched
+  for (const g of galaxies) {
+    const ov = seedOverrideFor(config, g.id);
+    if (ov != null) regenerateGalaxyTraits(g, mixSeed(g.seed, ov), nameRegistry);
+  }
+  // User-added galaxies in this quadrant
+  const addedG = (authOf(config)?.addedGalaxies || {})[cellId] || [];
+  for (const add of addedG) {
+    const rng = mulberry32((add.seed >>> 0) || 1);
+    const g = {
+      id: add.id,
+      cellId,
+      added: true,
+      pos: [(rng() - 0.5) * 1.55, (rng() - 0.5) * 1.35, (rng() - 0.5) * 1.55],
+      tilt: [(rng() - 0.5) * 1.4, rng() * 3.0, (rng() - 0.5) * 1.4],
+      seed: add.seed >>> 0
+    };
+    regenerateGalaxyTraits(g, add.seed >>> 0, nameRegistry, rng);
+    galaxies.push(g);
+  }
+
   return {
     tier: "quadrant",
     cellId,
@@ -327,13 +411,32 @@ export function generateQuadrant(cell, configInput, nameRegistry = null) {
   };
 }
 
+function regenerateGalaxyTraits(g, seed, nameRegistry, rngIn = null) {
+  const rng = rngIn || mulberry32((seed >>> 0) || 1);
+  const procName = proceduralName(rng, rng() > 0.72 ? "Majoris" : "");
+  const type = GALAXY_TYPES[Math.floor(rng() * GALAXY_TYPES.length)];
+  g.proceduralName = procName;
+  g.name = nameRegistry ? nameRegistry.get(g.id, procName) : procName;
+  g.type = type;
+  g.arms = type === "spiral" || type === "barred-spiral" ? (2 + Math.floor(rng() * 4)) : 0;
+  g.diameterKly = Math.round(35 + rng() * 165);
+  g.circumferenceKly = radicalCircumference(g.diameterKly);
+  g.starCountBillions = Number((15 + rng() * 380).toFixed(1));
+  g.radiusNorm = 0.08 + (g.diameterKly / 200) * 0.14;
+  g.coreColor = rng() > 0.35 ? "#ffdca8" : "#c5dcff";
+  g.armColor = rng() < 0.45 ? "#5ea8ff" : rng() < 0.8 ? "#9b72ff" : "#ff9b6a";
+  g.dustDensity = Number((0.25 + rng() * 0.65).toFixed(2));
+  g.seed = seed >>> 0;
+  return g;
+}
+
 /* ── Tier 3: Galaxy (Isolated Galaxy + Selectable Star Systems) ───── */
 
 export function generateGalaxy(galaxyRef, configInput, nameRegistry = null) {
   const config = configInput || createGlobalConfig();
   const baseSeed = parseSeed(config.universe.seed);
   const gId = typeof galaxyRef === "string" ? galaxyRef : galaxyRef.id;
-  const gSeed = hashString(`${config.universe.seed}:galaxy:${gId}`, baseSeed);
+  const gSeed = mixSeed(hashString(`${config.universe.seed}:galaxy:${gId}`, baseSeed), seedOverrideFor(config, gId));
   const rng = mulberry32(gSeed);
 
   const type = galaxyRef?.type || "spiral";
@@ -395,6 +498,46 @@ export function generateGalaxy(galaxyRef, configInput, nameRegistry = null) {
     });
   }
 
+  for (const s of starSystems) {
+    const ov = seedOverrideFor(config, s.id);
+    if (ov != null) {
+      const sys = generateStarSystem({ id: s.id, name: s.name }, config, nameRegistry);
+      s.spectralClass = sys.star.spectralClass;
+      s.temperatureK = sys.star.temperatureK;
+      s.radiusSolar = sys.star.radiusSolar;
+      s.color = sys.star.color;
+      s.coronaColor = sys.star.coronaColor;
+      s.planetCount = sys.planets.length;
+      s.seed = sys.seed;
+      s.reseeded = true;
+    }
+  }
+  const addedS = (authOf(config)?.addedSystems || {})[gId] || [];
+  for (const add of addedS) {
+    const rng = mulberry32((add.seed >>> 0) || 1);
+    const sys = generateStarSystem({ id: add.id }, config, nameRegistry);
+    const radial = 0.12 + Math.pow(rng(), 0.72) * 0.72;
+    const angle = rng() * 6.2831853;
+    starSystems.push({
+      id: add.id,
+      galaxyId: gId,
+      added: true,
+      proceduralName: sys.name,
+      name: sys.name,
+      spectralClass: sys.star.spectralClass,
+      temperatureK: sys.star.temperatureK,
+      radiusSolar: sys.star.radiusSolar,
+      color: sys.star.color,
+      coronaColor: sys.star.coronaColor,
+      planetCount: sys.planets.length,
+      hasAsteroidBelt: sys.asteroidBelts.length > 0,
+      hasComet: sys.comets.length > 0,
+      pos: [Math.cos(angle) * radial, (rng() - 0.5) * 0.1, Math.sin(angle) * radial],
+      distanceFromCoreKly: Number((radial * diameterKly * 0.5).toFixed(2)),
+      seed: sys.seed
+    });
+  }
+
   return {
     tier: "galaxy",
     id: gId,
@@ -418,7 +561,7 @@ export function generateStarSystem(starRef, configInput, nameRegistry = null) {
   const config = configInput || createGlobalConfig();
   const baseSeed = parseSeed(config.universe.seed);
   const sId = typeof starRef === "string" ? starRef : starRef.id;
-  const sSeed = hashString(`${config.universe.seed}:system:${sId}`, baseSeed);
+  const sSeed = mixSeed(hashString(`${config.universe.seed}:system:${sId}`, baseSeed), seedOverrideFor(config, sId));
   const rng = mulberry32(sSeed);
 
   const spec = SPECTRAL_CLASSES.find((s) => s.cls === starRef?.spectralClass) || pickSpectralClass(rng);
@@ -586,6 +729,8 @@ export function generateStarSystem(starRef, configInput, nameRegistry = null) {
     });
   }
 
+  applyStarSystemAuthoring(sId, starName, planets, config, nameRegistry, sSeed);
+
   return {
     tier: "star-system",
     id: sId,
@@ -599,7 +744,144 @@ export function generateStarSystem(starRef, configInput, nameRegistry = null) {
   };
 }
 
+const MOON_COLORS_AUTH = ["#d8dce4", "#c9bea8", "#b9d4ea", "#d8b48c", "#c8a99e", "#e5dec9"];
+
+function makeMoonRecord(planetId, planetName, mId, idx, rng, radiusKm, nameRegistry, seed) {
+  const mRadiusKm = Math.round(420 + rng() * 1550);
+  const distanceKm = Math.round(radiusKm * (10 + idx * 8.5 + rng() * 6.0));
+  const orbitalPeriodDays = Number(Math.max(1.4, (3.2 + idx * 6.8 + rng() * 5.0) * Math.sqrt(distanceKm / 120000)).toFixed(2));
+  const letter = idx < 26 ? String.fromCharCode(97 + idx) : String(idx + 1);
+  return {
+    id: mId,
+    planetId,
+    name: nameRegistry ? nameRegistry.get(mId, planetName + "-" + letter) : planetName + "-" + letter,
+    radiusKm: mRadiusKm,
+    distanceKm,
+    orbitRadiusNorm: 1.8 + idx * 0.85,
+    orbitalPeriodDays,
+    inclinationRad: Number(((rng() - 0.5) * 0.34).toFixed(3)),
+    albedo: Number((0.16 + rng() * 0.56).toFixed(2)),
+    color: MOON_COLORS_AUTH[Math.floor(rng() * MOON_COLORS_AUTH.length)],
+    phase: rng() * 6.2831853,
+    speed: 0.5 + rng() * 0.9,
+    seed: seed >>> 0
+  };
+}
+
+function makePlanetRecord(sId, starName, id, idx, seed, orbitAU, nameRegistry) {
+  const rng = mulberry32((seed >>> 0) || 1);
+  const procName = starName + " " + (ROMAN[idx] || (idx + 1));
+  const radiusKm = Math.round(2400 + rng() * 11500);
+  let worldStyle = WORLD_STYLES[Math.floor(rng() * WORLD_STYLES.length)];
+  if (idx >= 1 && idx <= 3 && rng() > 0.45) worldStyle = rng() > 0.4 ? "lush" : "mesa";
+  const hasOcean = worldStyle === "lush" || (worldStyle === "ice" && rng() > 0.45) || (worldStyle === "mesa" && rng() > 0.72);
+  const axialTilt = Number(((rng() - 0.5) * 0.72).toFixed(3));
+  return {
+    id,
+    starSystemId: sId,
+    added: true,
+    proceduralName: procName,
+    name: nameRegistry ? nameRegistry.get(id, procName) : procName,
+    worldStyle,
+    radiusKm,
+    circumferenceKm: radicalCircumference(radiusKm * 2),
+    orbitAU: Number(orbitAU.toFixed(2)),
+    orbitalPerimeterAU: Number(radicalCircumference(orbitAU * 2).toFixed(2)),
+    orbitalPeriodDays: Number(Math.max(38, 365.25 * Math.pow(orbitAU, 1.5)).toFixed(1)),
+    orbitSpeed: Number((0.45 / Math.sqrt(orbitAU)).toFixed(3)),
+    orbitPhase: rng() * 6.2831853,
+    orbitTilt: Number(((rng() - 0.5) * 0.14).toFixed(3)),
+    axialTilt,
+    axialTiltDeg: Number((Math.abs(axialTilt) * 57.2957795).toFixed(1)),
+    rotationPeriodHours: Number((11 + rng() * 28).toFixed(1)),
+    rotationPhase: Number((rng() * 6.2831853).toFixed(3)),
+    seasonEpochPhase: Number((rng() * 6.2831853).toFixed(3)),
+    gravityMs2: Number(((radiusKm / 6371) * (8.4 + rng() * 3.2)).toFixed(2)),
+    pressureAtm: worldStyle === "crater" ? 0.0 : Number((0.25 + rng() * 2.1).toFixed(2)),
+    hasOcean,
+    hasRings: rng() > 0.78,
+    moons: [],
+    seed: seed >>> 0
+  };
+}
+
+/** Applies planet/moon local reseeds, added planets/moons and trait overrides for one star system. */
+function applyStarSystemAuthoring(sId, starName, planets, config, nameRegistry, sSeed) {
+  const a = authOf(config);
+  // 1. Added planets (placed on outer orbits beyond the last procedural planet)
+  const addedP = (a && a.addedPlanets && a.addedPlanets[sId]) || [];
+  for (const add of addedP) {
+    const last = planets[planets.length - 1];
+    const orbitAU = (last ? last.orbitAU : 0.6) + 0.7 + ((add.seed >>> 0) % 100) / 110;
+    planets.push(makePlanetRecord(sId, starName, add.id, planets.length, add.seed >>> 0, orbitAU, nameRegistry));
+  }
+  for (const p of planets) {
+    // 2. Planet local reseed: new terrain seed, style, size — orbit & moons kept stable
+    const ov = seedOverrideFor(config, p.id);
+    if (ov != null) {
+      const seed = mixSeed(p.seed, ov);
+      const rng = mulberry32(seed || 1);
+      p.seed = seed;
+      p.reseeded = true;
+      p.worldStyle = WORLD_STYLES[Math.floor(rng() * WORLD_STYLES.length)];
+      p.radiusKm = Math.round(2400 + rng() * 11500);
+      p.circumferenceKm = radicalCircumference(p.radiusKm * 2);
+      p.hasOcean = p.worldStyle === "lush" || (p.worldStyle === "ice" && rng() > 0.45) || (p.worldStyle === "mesa" && rng() > 0.72);
+      p.pressureAtm = p.worldStyle === "crater" ? 0.0 : Number((0.25 + rng() * 2.1).toFixed(2));
+      p.gravityMs2 = Number(((p.radiusKm / 6371) * (8.4 + rng() * 3.2)).toFixed(2));
+      p.axialTilt = Number(((rng() - 0.5) * 0.72).toFixed(3));
+      p.axialTiltDeg = Number((Math.abs(p.axialTilt) * 57.2957795).toFixed(1));
+    }
+    if (!Array.isArray(p.moons)) p.moons = [];
+    // 3. Added moons
+    const addedM = (a && a.addedMoons && a.addedMoons[p.id]) || [];
+    for (const add of addedM) {
+      const rng = mulberry32((add.seed >>> 0) || 1);
+      const m = makeMoonRecord(p.id, p.proceduralName || p.name, add.id, p.moons.length, rng, p.radiusKm, nameRegistry, add.seed >>> 0);
+      m.added = true;
+      p.moons.push(m);
+    }
+    for (const m of p.moons) {
+      m.planetId = p.id;
+      // Default moon biome (matches continuous-space renderer defaults)
+      const mi = p.moons.indexOf(m);
+      if (!m.worldStyle) m.worldStyle = mi % 3 === 1 ? "ice" : "crater";
+      if (m.pressureAtm == null) m.pressureAtm = mi % 3 === 1 ? 0.08 : 0.0;
+      if (m.hasOcean == null) m.hasOcean = false;
+      const mov = seedOverrideFor(config, m.id);
+      if (mov != null) {
+        const seed = mixSeed(m.seed || hashString(m.id, sSeed), mov);
+        const rng = mulberry32(seed || 1);
+        m.seed = seed;
+        m.reseeded = true;
+        m.radiusKm = Math.round(420 + rng() * 1550);
+        m.worldStyle = WORLD_STYLES[Math.floor(rng() * WORLD_STYLES.length)];
+        m.pressureAtm = m.worldStyle === "crater" ? 0.0 : Number((0.1 + rng() * 0.9).toFixed(2));
+        m.hasOcean = m.worldStyle === "lush";
+        m.color = MOON_COLORS_AUTH[Math.floor(rng() * MOON_COLORS_AUTH.length)];
+      }
+      applyTraitOverrideToRef(m, config, true);
+    }
+    applyTraitOverrideToRef(p, config, false);
+  }
+}
+
+function applyTraitOverrideToRef(ref, config, isMoon) {
+  const o = getWorldOverride(config, ref.id);
+  if (!o) return;
+  if (o.worldStyle && WORLD_STYLES.includes(o.worldStyle)) ref.worldStyle = o.worldStyle;
+  if (o.pressureAtm != null) ref.pressureAtm = Number(o.pressureAtm);
+  if (o.hasOcean != null) ref.hasOcean = Boolean(o.hasOcean);
+  if (o.habitable) {
+    ref.habitable = true;
+    if (isMoon) ref.color = "#6fb98a";
+  }
+}
+
 /* ── Tier 5: World / Planet / Asteroid Surface & Environment Detail ─ */
+
+// Spatial frequency of micro-relief on the unit sphere (feature wavelengths `6-120 m on playable spheres)
+const MICRO_FREQ = 150;
 
 const STYLE_PALETTES = Object.freeze({
   lush: {
@@ -638,19 +920,23 @@ export function generateWorldDetail(planetRef, configInput, nameRegistry = null)
   const config = configInput || createGlobalConfig();
   const baseSeed = parseSeed(config.universe.seed);
   const wId = typeof planetRef === "string" ? planetRef : planetRef.id;
-  const wSeed = planetRef?.seed || hashString(`${config.universe.seed}:world:${wId}`, baseSeed);
+  const wSeedBase = planetRef?.seed || hashString(`${config.universe.seed}:world:${wId}`, baseSeed);
+  const wSeedOv = seedOverrideFor(config, wId);
+  const wSeed = wSeedOv == null ? wSeedBase : mixSeed(wSeedBase, wSeedOv);
+  const traitOv = getWorldOverride(config, wId) || planetRef?.traitOverride || null;
   const rng = mulberry32(wSeed);
 
-  const worldStyle = WORLD_STYLES.includes(planetRef?.worldStyle)
-    ? planetRef.worldStyle
+  const styleSource = traitOv?.worldStyle && WORLD_STYLES.includes(traitOv.worldStyle) ? traitOv.worldStyle : planetRef?.worldStyle;
+  const worldStyle = WORLD_STYLES.includes(styleSource)
+    ? styleSource
     : WORLD_STYLES[Math.floor(rng() * WORLD_STYLES.length)];
   const palette = STYLE_PALETTES[worldStyle];
   const radiusKm = planetRef?.radiusKm || Math.round(3200 + rng() * 8200);
-  const hasOcean = planetRef?.hasOcean != null ? planetRef.hasOcean : (worldStyle === "lush" || worldStyle === "ice");
+  const hasOcean = traitOv?.hasOcean != null ? Boolean(traitOv.hasOcean) : (traitOv?.worldStyle ? (worldStyle === "lush" || worldStyle === "ice") : (planetRef?.hasOcean != null ? planetRef.hasOcean : (worldStyle === "lush" || worldStyle === "ice")));
   const seaLevelNorm = hasOcean ? (worldStyle === "lush" ? 0.0 : -0.06) : -1.0;
 
   const gravityMs2 = planetRef?.gravityMs2 ?? Number(((radiusKm / 6371) * 9.81 * config.physics.gravityScale).toFixed(2));
-  const pressureAtm = planetRef?.pressureAtm ?? (worldStyle === "crater" ? 0.0 : Number((0.85 * config.physics.atmosphericPressureScale).toFixed(2)));
+  const pressureAtm = traitOv?.pressureAtm != null ? Number(traitOv.pressureAtm) : (traitOv?.worldStyle && planetRef?.pressureAtm == null ? (worldStyle === "crater" ? 0.0 : Number((0.85 * config.physics.atmosphericPressureScale).toFixed(2))) : (planetRef?.pressureAtm ?? (worldStyle === "crater" ? 0.0 : Number((0.85 * config.physics.atmosphericPressureScale).toFixed(2)))));
   const windVelocityMs = pressureAtm > 0.02
     ? Number(((8 + rng() * 34) * config.physics.gasVelocityScale).toFixed(1))
     : 0.0;
@@ -690,10 +976,42 @@ export function generateWorldDetail(planetRef, configInput, nameRegistry = null)
       h = continents * 0.04 + Math.pow(ridges, 1.6) * 0.058 - 0.012;
     }
 
+    // Local terrain relief for 1-200 m walking/flying scales: rolling hills (~150-250 m),
+    // ridges/mesas (~40-90 m), rocks (~15-30 m) and grain. Amplitudes are normalized units;
+    // sphere-lod multiplies by reliefScale (~0.42 R), so 0.01 ~= 4-10 m.
+    const microFade = spacing >= 0.05 ? 0 : spacing <= 0.02 ? 1 : (0.05 - spacing) / 0.03;
+    if (microFade > 0) {
+      const F = MICRO_FREQ;
+      const hills = fbm3D(nx * F * 0.16, ny * F * 0.16, nz * F * 0.16, wSeed + 131, 3);
+      const ridges = ridgedFbm3D(nx * F * 0.42, ny * F * 0.42, nz * F * 0.42, wSeed + 173, 3);
+      const rocks = ridgedFbm3D(nx * F * 1.1, ny * F * 1.1, nz * F * 1.1, wSeed + 197, 2);
+      const grain = fbm3D(nx * F * 2.4, ny * F * 2.4, nz * F * 2.4, wSeed + 211, 2);
+      let micro = hills * 0.02090 + (ridges - 0.5) * 0.01140 + (rocks - 0.5) * 0.00418 + grain * 0.00133;
+      if (worldStyle === "mesa") {
+        const step = Math.round(hills * 4) / 4;
+        const terrace = Math.round(ridges * 3) / 3;
+        micro = hills * 0.00570 + step * 0.02280 + (terrace - 0.5) * 0.00760 + (rocks - 0.5) * 0.00342 + grain * 0.00114;
+      } else if (worldStyle === "volcanic") {
+        micro = hills * 0.01520 + Math.pow(ridges, 1.5) * 0.02090 - 0.004 + (rocks - 0.5) * 0.00570 + grain * 0.00171;
+      } else if (worldStyle === "crater") {
+        const basin = fbm3D(nx * F * 0.20, ny * F * 0.20, nz * F * 0.20, wSeed + 251, 2);
+        const rim = ridgedFbm3D(nx * F * 0.20, ny * F * 0.20, nz * F * 0.20, wSeed + 263, 2);
+        micro = basin * 0.01140 + (rim > 0.62 ? (rim - 0.62) * 0.05700 : 0) + (ridges - 0.5) * 0.00760 + (rocks - 0.5) * 0.00494 + grain * 0.00152;
+      } else if (worldStyle === "ice") {
+        const sastrugi = ridgedFbm3D(nx * F * 0.9, ny * F * 0.25, nz * F * 0.9, wSeed + 283, 2);
+        micro = hills * 0.01140 + (ridges - 0.5) * 0.00570 + (sastrugi - 0.5) * 0.00418 + grain * 0.00095;
+      } else if (worldStyle === "lush") {
+        micro = hills * 0.01900 + (ridges - 0.5) * 0.00950 + (rocks - 0.5) * 0.00342 + grain * 0.00114;
+      }
+      // Dampen micro relief under oceans so sea floors stay below sea level
+      if (hasOcean && h < seaLevelNorm + 0.004) micro *= 0.35;
+      h += micro * microFade;
+    }
+
     return h;
   }
 
-  return {
+  const detail = {
     tier: "world",
     id: wId,
     name,
@@ -737,6 +1055,24 @@ export function generateWorldDetail(planetRef, configInput, nameRegistry = null)
       dominantFlora: palette.flora
     },
     seed: wSeed,
+    isMoon: Boolean(planetRef?.isMoon) || /-M[A-Z]*\d+$/.test(String(wId)),
+    habitable: Boolean(traitOv?.habitable) || (worldStyle === "lush" && pressureAtm > 0.5 && hasOcean),
     terrainHeight
   };
+  if (traitOv) {
+    detail.traitOverride = { ...traitOv };
+    if (traitOv.atmosphereComposition) detail.atmosphere.composition = traitOv.atmosphereComposition;
+    if (traitOv.vegetationDensity != null) detail.vegetation.density = Number(traitOv.vegetationDensity);
+    if (traitOv.habitable) {
+      detail.habitable = true;
+      detail.atmosphere.enabled = config.atmosphere.enabled;
+      detail.atmosphere.composition = traitOv.atmosphereComposition || HABITABLE_ATMOSPHERE_COMPOSITION;
+      detail.atmosphere.hazeOpacity = 0.18;
+      detail.atmosphere.dustOpacity = 0.06;
+      detail.atmosphere.rayleighColor = STYLE_PALETTES.lush.atmoColor;
+      detail.vegetation.density = traitOv.vegetationDensity ?? 0.78;
+      detail.vegetation.dominantFlora = STYLE_PALETTES.lush.flora;
+    }
+  }
+  return detail;
 }

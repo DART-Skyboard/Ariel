@@ -1,3 +1,4 @@
+import { createAuthoringState } from "./authoring.js";
 /**
  * Visible Universe Engine — Global Engine Function & Variable Framework
  * Unified global registry governing Auto-LOD, Auto-Tessellation, Volumetric Universe,
@@ -172,6 +173,9 @@ export function createGlobalConfig(overrides = {}) {
     },
     plugins: DEFAULT_PLUGINS.map((p) => ({ ...p }))
   };
+
+  // Persistent per-tier procedural authoring layer (seed overrides, added entities, world traits)
+  base.authoring = createAuthoringState(overrides.authoring || {});
 
   base.universe.totalCells =
     base.universe.cellResolution * base.universe.cellResolution * base.universe.cellResolution;
