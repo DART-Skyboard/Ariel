@@ -177,6 +177,17 @@ export function createGlobalConfig(overrides = {}) {
   // Persistent per-tier procedural authoring layer (seed overrides, added entities, world traits)
   base.authoring = createAuthoringState(overrides.authoring || {});
 
+  // Resizable universe cube grid: X × Y × Z cell dimensions (default macroGridDivisions³ = 8³)
+  const gridFallback = Math.max(2, Math.min(16, Math.round(Number(base.universe.macroGridDivisions) || 8)));
+  const gd = (v) => {
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) && v != null ? Math.max(2, Math.min(16, n)) : gridFallback;
+  };
+  base.universe.gridX = gd(base.universe.gridX);
+  base.universe.gridY = gd(base.universe.gridY);
+  base.universe.gridZ = gd(base.universe.gridZ);
+  base.universe.gridCellCount = base.universe.gridX * base.universe.gridY * base.universe.gridZ;
+
   base.universe.totalCells =
     base.universe.cellResolution * base.universe.cellResolution * base.universe.cellResolution;
   return base;

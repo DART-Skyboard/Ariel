@@ -52,7 +52,17 @@ import {
   exportOpenUSD,
   buildProceduralPlanetMeshData,
   exportGLB,
-  generateEngineImporters
+  generateEngineImporters,
+  getUniverseGridDims,
+  setUniverseGridDimensions,
+  setUniverseSizeGly,
+  findCellAtGrid,
+  isCellEmptyRegion,
+  cellCoordKey,
+  stepSelectorCell,
+  subCellCenterNorm,
+  subCellIndexFromNorm,
+  serializeAuthoring
 } from "../../templates/engine/visible-universe/index.js";
 
 let passed = 0;
@@ -583,6 +593,145 @@ test('18. Surface micro-terrain relief at 6 ft 1 in scale + authoring module hyg
   assert.equal(authJs.includes('Math.PI'), false, 'authoring.js no Math.PI');
   const hier = fs.readFileSync(path.join(root, 'templates/engine/visible-universe/hierarchy.js'), 'utf8');
   assert.equal(hier.includes('Math.PI'), false, 'hierarchy.js no Math.PI');
+});
+
+test('19. Empty-cell selection & X/Y/Z selector translation clamped within custom X × Y × Z bounds', () => {
+  const cfg = createGlobalConfig();
+  assert.deepEqual(getUniverseGridDims(cfg), { x: 8, y: 8, z: 8 }, 'Default grid is 8×8×8');
+  setUniverseGridDimensions(cfg, 6, 4, 8);
+  const dims = getUniverseGridDims(cfg);
+  assert.deepEqual(dims, { x: 6, y: 4, z: 8 });
+  const ov = generateUniverseOverview(cfg);
+  assert.equal(ov.cells.length, 6 * 4 * 8, 'Non-cubic grid generates X·Y·Z cells');
+  assert.equal(new Set(ov.cells.map((c) => c.id)).size, ov.cells.length, 'Cell ids unique in non-cubic grid');
+  // Translation steps and clamping
+  let sel = { x: 0, y: 0, z: 0 };
+  sel = stepSelectorCell(sel, { x: -1, y: -1, z: -1 }, dims);
+  assert.deepEqual(sel, { x: 0, y: 0, z: 0 }, 'Clamped at lower bound');
+  for (let i = 0; i < 20; i++) sel = stepSelectorCell(sel, { x: 1, y: 1, z: 1 }, dims);
+  assert.deepEqual(sel, { x: 5, y: 3, z: 7 }, 'Clamped at upper bound per axis');
+  sel = stepSelectorCell(sel, { x: -2, y: 0, z: -3 }, dims);
+  assert.deepEqual(sel, { x: 3, y: 3, z: 4 });
+  const cell = findCellAtGrid(ov, sel.x, sel.y, sel.z);
+  assert.ok(cell && cell.grid.x === 3 && cell.grid.y === 3 && cell.grid.z === 4, 'Selector resolves to the cell at its coordinates');
+  // Every grid coordinate maps to exactly one cell, including empty regions
+  let emptyCount = 0;
+  for (let z = 0; z < dims.z; z++) for (let y = 0; y < dims.y; y++) for (let x = 0; x < dims.x; x++) {
+    const c = findCellAtGrid(ov, x, y, z);
+    assert.ok(c, `cell (${x},${y},${z}) exists`);
+    if (isCellEmptyRegion(ov, c)) emptyCount++;
+  }
+  assert.ok(emptyCount > 0, 'Grid contains empty regions that can be selected');
+  // Quadrant sub-cell mapping round trip (3×3×3)
+  for (let i = 0; i < 3; i++) assert.equal(subCellIndexFromNorm(subCellCenterNorm(i, 3), 3), i);
+  const sub = { x: 3, y: 3, z: 3 };
+  assert.deepEqual(stepSelectorCell({ x: 2, y: 1, z: 0 }, { x: 1, y: -5, z: -1 }, sub), { x: 2, y: 0, z: 0 }, 'Quadrant sub-cell translation clamps to 0..2');
+});
+
+test('20. Spawning a Galaxy Cluster in an empty Overview cell & a Galaxy in an empty Quadrant sub-cell at selector coordinates', () => {
+  const cfg = createGlobalConfig();
+  let ov = generateUniverseOverview(cfg);
+  const empty = ov.cells.find((c) => isCellEmptyRegion(ov, c));
+  assert.ok(empty, 'Found an empty overview cell');
+  const before = ov.clusters.length;
+  const entry = addGalaxyCluster(cfg, empty.id, empty.grid);
+  assert.deepEqual(entry.grid, { x: empty.grid.x, y: empty.grid.y, z: empty.grid.z }, 'Added cluster records selector cell coordinates');
+  ov = generateUniverseOverview(cfg);
+  assert.equal(ov.clusters.length, before + 1);
+  const spawned = ov.clusters.find((c) => c.id === entry.id);
+  const host = ov.cells.find((c) => c.id === spawned.cellId);
+  assert.deepEqual(host.grid, empty.grid, 'Cluster spawned inside the exact selected empty cell');
+  const halfCell = 1 / 8;
+  for (let k = 0; k < 3; k++) assert.ok(Math.abs(spawned.pos[k] - host.pos[k]) <= halfCell, 'Cluster lies within the selected cell bounds');
+  assert.equal(isCellEmptyRegion(ov, host), false, 'Cell is occupied after adding');
+  // Entering the quadrant of the newly populated cell shows its galaxies
+  const q = generateQuadrant(host, cfg);
+  assert.ok(q.galaxies.length > 0, 'New cluster quadrant has galaxies');
+
+  // Quadrant: add a galaxy at an empty sub-cell center
+  const sub = { x: 0, y: 2, z: 1 };
+  const placement = { pos: [subCellCenterNorm(sub.x, 3), subCellCenterNorm(sub.y, 3), subCellCenterNorm(sub.z, 3)], subCell: [sub.x, sub.y, sub.z] };
+  const gBefore = q.galaxies.length;
+  const gEntry = addGalaxy(cfg, cellCoordKey(host.grid), placement);
+  const q2 = generateQuadrant(ov.cells.find((c) => c.id === host.id), cfg);
+  assert.equal(q2.galaxies.length, gBefore + 1, 'Galaxy added to quadrant');
+  const ng = q2.galaxies.find((g) => g.id === gEntry.id);
+  assert.ok(ng && ng.added, 'Added galaxy present');
+  assert.deepEqual(ng.pos, placement.pos, 'Added galaxy placed exactly at the selector sub-cell center');
+  assert.deepEqual([0, 1, 2].map((k) => subCellIndexFromNorm(ng.pos[k], 3)), [sub.x, sub.y, sub.z], 'Added galaxy sits in the selected sub-cell');
+  // Sibling quadrants unaffected
+  const other = ov.cells.find((c) => c.id !== host.id);
+  assert.equal(generateQuadrant(other, cfg).galaxies.some((g) => g.added), false, 'Other quadrants get no added galaxy');
+});
+
+test('21. Expanding/reshaping the universe cube grid preserves authored clusters through Save/Load & Export', () => {
+  const cfg = createGlobalConfig();
+  let ov = generateUniverseOverview(cfg);
+  const target = ov.cells.find((c) => c.grid.x === 6 && c.grid.y === 7 && c.grid.z === 5);
+  const entry = addGalaxyCluster(cfg, target.id, target.grid);
+  reseedEntity(cfg, target.id);
+  const gEntry = addGalaxy(cfg, cellCoordKey(target.grid), { pos: [0, 0, 0], subCell: [1, 1, 1] });
+  const legacyCell = ov.cells.find((c) => c.grid.x === 2 && c.grid.y === 1 && c.grid.z === 3);
+  const legacy = addGalaxyCluster(cfg, legacyCell.id); // legacy entry without grid stamp
+
+  // Expand to 12³
+  assert.deepEqual(setUniverseGridDimensions(cfg, 12, 12, 12), { x: 12, y: 12, z: 12 });
+  ov = generateUniverseOverview(cfg);
+  assert.equal(ov.cells.length, 1728);
+  assert.deepEqual(ov.gridDims, { x: 12, y: 12, z: 12 });
+  let host = ov.cells.find((c) => ov.clusters.some((cl) => cl.id === entry.id && cl.cellId === c.id));
+  assert.deepEqual(host.grid, { x: 6, y: 7, z: 5 }, 'Authored cluster stays at its cell coordinates after expansion');
+  let lhost = ov.cells.find((c) => ov.clusters.some((cl) => cl.id === legacy.id && cl.cellId === c.id));
+  assert.deepEqual(lhost.grid, { x: 2, y: 1, z: 3 }, 'Legacy added cluster stays at its coordinates after expansion');
+  assert.ok(generateQuadrant(host, cfg).galaxies.some((g) => g.id === gEntry.id), 'Added galaxy stays in its quadrant after expansion');
+
+  // Non-cubic reshape 6×4×8 (authored cluster at y=7 falls outside: retained in authoring, hidden)
+  setUniverseGridDimensions(cfg, 6, 4, 8);
+  ov = generateUniverseOverview(cfg);
+  assert.equal(ov.cells.length, 6 * 4 * 8);
+  assert.equal(ov.clusters.some((cl) => cl.id === entry.id), false, 'Cluster outside shrunken bounds hidden, not deleted');
+  assert.ok(cfg.authoring.addedClusters.some((a) => a.id === entry.id), 'Out-of-bounds authored cluster retained');
+  lhost = ov.cells.find((c) => ov.clusters.some((cl) => cl.id === legacy.id && cl.cellId === c.id));
+  assert.deepEqual(lhost.grid, { x: 2, y: 1, z: 3 }, 'Legacy cluster kept at coordinates in non-cubic grid');
+
+  // Expand again: restored
+  setUniverseGridDimensions(cfg, 8, 8, 8);
+  ov = generateUniverseOverview(cfg);
+  host = ov.cells.find((c) => ov.clusters.some((cl) => cl.id === entry.id && cl.cellId === c.id));
+  assert.deepEqual(host.grid, { x: 6, y: 7, z: 5 }, 'Authored cluster restored at its coordinates when expanded again');
+
+  // Clamping
+  assert.deepEqual(setUniverseGridDimensions(cfg, 1, 99, 6.4), { x: 2, y: 16, z: 6 }, 'Dimensions clamp to 2..16');
+  setUniverseGridDimensions(cfg, 6, 4, 8);
+  assert.equal(setUniverseSizeGly(cfg, 2.5), 2.5);
+
+  // Save/Load & Export round trip (manifest globals.universe + authoring)
+  const manifest = buildUniverseManifest({ config: cfg, authoring: serializeAuthoring(cfg.authoring) });
+  const json = JSON.parse(JSON.stringify(manifest));
+  assert.equal(json.globals.universe.gridX, 6);
+  assert.equal(json.globals.universe.gridY, 4);
+  assert.equal(json.globals.universe.gridZ, 8);
+  assert.equal(json.globals.universe.sizeGly, 2.5);
+  const loaded = createGlobalConfig({ ...json.globals, authoring: json.authoring || json.globals.authoring });
+  assert.deepEqual(getUniverseGridDims(loaded), { x: 6, y: 4, z: 8 }, 'Grid dimensions survive Save/Load');
+  assert.equal(loaded.universe.sizeGly, 2.5, 'Cube scale survives Save/Load');
+  const lov = generateUniverseOverview(loaded);
+  assert.equal(lov.cells.length, 192);
+  const lhost2 = lov.cells.find((c) => lov.clusters.some((cl) => cl.id === legacy.id && cl.cellId === c.id));
+  assert.deepEqual(lhost2.grid, { x: 2, y: 1, z: 3 }, 'Authored cluster survives Save/Load at its coordinates');
+  setUniverseGridDimensions(loaded, 8, 8, 8);
+  const lov2 = generateUniverseOverview(loaded);
+  const restored = lov2.cells.find((c) => lov2.clusters.some((cl) => cl.id === entry.id && cl.cellId === c.id));
+  assert.deepEqual(restored.grid, { x: 6, y: 7, z: 5 }, 'Out-of-bounds authored cluster restored after load + expand');
+
+  // App wiring checks
+  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
+  const appJs = fs.readFileSync(path.join(root, 'templates/visible-universe-engine-app.js'), 'utf8');
+  assert.equal(appJs.includes('gGroup.add(buildGlowingCellCube'), false, 'Quadrant selector no longer parented to tilted galaxy group');
+  assert.ok(appJs.includes('data-sel-step') && appJs.includes('selectorControlsHtml'), 'Selector translation controls wired');
+  assert.ok(appJs.includes('pickGridCellFromTap'), 'Empty-cell tap selection wired');
+  assert.ok(appJs.includes('btn-grid-expand') && appJs.includes('data-grid-preset'), 'Grid dimension controls wired');
+  assert.ok(appJs.includes('controls.enableDamping = false'));
 });
 
 console.log(`\nALL ${passed}/${passed} VISIBLE UNIVERSE ENGINE TESTS PASSED.`);

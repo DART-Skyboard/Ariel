@@ -86,10 +86,13 @@ export function clearSeedOverride(config, entityId) {
   delete a.seedOverrides[String(entityId)];
 }
 
-export function addGalaxyCluster(config, cellId) {
+export function addGalaxyCluster(config, cellId, grid = null) {
   const a = getAuthoring(config);
   const n = nextCounter(a, `cluster:${cellId}`);
   const entry = { id: `${cellId}-CLX${n}`, cellId: String(cellId), seed: freshSeed(`${cellId}-CLX${n}`, n) };
+  if (grid && Number.isFinite(grid.x) && Number.isFinite(grid.y) && Number.isFinite(grid.z)) {
+    entry.grid = { x: grid.x, y: grid.y, z: grid.z };
+  }
   a.addedClusters.push(entry);
   return entry;
 }
@@ -103,9 +106,14 @@ function addTo(map, parentId, idPrefix, counterKey) {
   return entry;
 }
 
-export function addGalaxy(config, cellId) {
+export function addGalaxy(config, cellId, placement = null) {
   const a = getAuthoring(config);
-  return addTo({ __a: a, obj: a.addedGalaxies }, String(cellId), "GX", "galaxy");
+  const entry = addTo({ __a: a, obj: a.addedGalaxies }, String(cellId), "GX", "galaxy");
+  if (placement && Array.isArray(placement.pos) && placement.pos.length === 3) {
+    entry.pos = placement.pos.map(Number);
+    if (Array.isArray(placement.subCell)) entry.subCell = placement.subCell.map(Number);
+  }
+  return entry;
 }
 export function addStarSystem(config, galaxyId) {
   const a = getAuthoring(config);

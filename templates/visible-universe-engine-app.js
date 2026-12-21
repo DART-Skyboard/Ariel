@@ -45,7 +45,19 @@ import {
   setWorldStyleOverride,
   isHabitable,
   createAuthoringState,
-  AUTHORING_WORLD_STYLES
+  AUTHORING_WORLD_STYLES,
+  getUniverseGridDims,
+  setUniverseGridDimensions,
+  setUniverseSizeGly,
+  findCellAtGrid,
+  isCellEmptyRegion,
+  cellCoordKey,
+  stepSelectorCell,
+  subCellCenterNorm,
+  subCellIndexFromNorm,
+  QUADRANT_SUBGRID_DIVISIONS,
+  GRID_DIM_MIN,
+  GRID_DIM_MAX
 } from "./engine/visible-universe/index.js";
 import { createPlanetSurfaceSkySystem } from "./visible-universe-sky.js";
 import { createContinuousStarSystemSpace } from "./visible-universe-space.js";
@@ -74,6 +86,9 @@ const state = {
   autoRotate: false,
   simPaused: false,
   authorBodyId: null, // Planet or moon targeted by the tier authoring controls
+  quadrantSelector: null, // { x, y, z } sub-cell of the cyan selector in Quadrant view
+  quadrantSelectorGalaxyId: null, // galaxy the quadrant selector is synced to
+  quadrantSelectorEmpty: false, // true when the quadrant selector sits on an empty sub-cell
   simTime: 0, // Shared continuous simulation clock (seconds)
   simTimeRate: 1, // 1x Real-Time by default (0=Pause, 1, 60, 600, 3600)
   simTimeInitializedWorldId: null,
@@ -265,9 +280,10 @@ function disposeGroup(grp) {
 
 /* ── Helper: Dashed Volumetric 3D Cubic Grid (LineSegments) ───────── */
 
-function buildVolumetricGrid(size = 18, divisions = 4, color = 0x4b6384, opacity = 0.42) {
+function buildVolumetricGrid(size = 18, divisions = 4, color = 0x4b6384, opacity = 0.42, opts = null) {
   const half = size * 0.5;
   const step = size / divisions;
+  if (opts && opts.dims) return buildUniverseCellGrid(opts.size || [size, size, size], opts.dims, color, opacity, opts.sparse);
   const verts = [];
 
   for (let i = 0; i <= divisions; i++) {
@@ -294,6 +310,53 @@ function buildVolumetricGrid(size = 18, divisions = 4, color = 0x4b6384, opacity
   const lines = new THREE.LineSegments(geo, mat);
   lines.computeLineDistances();
   return lines;
+}
+
+/**
+ * Dashed 3D grid matching an exact X × Y × Z cell layout (supports non-cubic rectangular grids).
+ * Draws every grid line across the six outer faces; sparse mode also draws the mid cross-planes.
+ */
+function buildUniverseCellGrid(size, dims, color = 0x4b6384, opacity = 0.42, sparse = false) {
+  const [sx, sy, sz] = size;
+  const hx = sx * 0.5, hy = sy * 0.5, hz = sz * 0.5;
+  const nx = Math.max(1, dims.x), ny = Math.max(1, dims.y), nz = Math.max(1, dims.z);
+  const verts = [];
+  const xs = Array.from({ length: nx + 1 }, (_, i) => -hx + (i * sx) / nx);
+  const ys = Array.from({ length: ny + 1 }, (_, i) => -hy + (i * sy) / ny);
+  const zs = Array.from({ length: nz + 1 }, (_, i) => -hz + (i * sz) / nz);
+  const isEdge = (i, n) => i === 0 || i === n;
+  const isMid = (i, n) => sparse && i * 2 === n;
+  // Lines parallel to X: on faces z = ±hz (vary y) and y = ±hy (vary z)
+  for (let j = 0; j <= ny; j++) for (const z of [-hz, hz]) verts.push(-hx, ys[j], z, hx, ys[j], z);
+  for (let k = 0; k <= nz; k++) for (const y of [-hy, hy]) verts.push(-hx, y, zs[k], hx, y, zs[k]);
+  // Lines parallel to Y
+  for (let i = 0; i <= nx; i++) for (const z of [-hz, hz]) verts.push(xs[i], -hy, z, xs[i], hy, z);
+  for (let k = 0; k <= nz; k++) for (const x of [-hx, hx]) verts.push(x, -hy, zs[k], x, hy, zs[k]);
+  // Lines parallel to Z
+  for (let i = 0; i <= nx; i++) for (const y of [-hy, hy]) verts.push(xs[i], y, -hz, xs[i], y, hz);
+  for (let j = 0; j <= ny; j++) for (const x of [-hx, hx]) verts.push(x, ys[j], -hz, x, ys[j], hz);
+  void isEdge; void isMid;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(verts, 3));
+  const mat = new THREE.LineDashedMaterial({ color, dashSize: Math.max(0.18, Math.min(sx, sy, sz) / Math.max(nx, ny, nz) * 0.16), gapSize: Math.max(0.12, Math.min(sx, sy, sz) / Math.max(nx, ny, nz) * 0.11), transparent: true, opacity });
+  const lines = new THREE.LineSegments(geo, mat);
+  lines.computeLineDistances();
+  lines.userData.gridDims = { x: nx, y: ny, z: nz };
+  lines.userData.gridSize = [sx, sy, sz];
+  return lines;
+}
+
+/** Axis-aligned glowing selector box; optionally rectangular (one grid cell). */
+function buildGlowingSelectorBox(size, color = 0x38bdf8) {
+  const [bx, by, bz] = Array.isArray(size) ? size : [size, size, size];
+  const group = new THREE.Group();
+  const boxGeo = new THREE.BoxGeometry(bx, by, bz);
+  group.add(new THREE.Mesh(boxGeo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.14, depthWrite: false, side: THREE.DoubleSide })));
+  group.add(new THREE.LineSegments(new THREE.EdgesGeometry(boxGeo), new THREE.LineBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.95 })));
+  group.rotation.set(0, 0, 0);
+  group.quaternion.identity();
+  group.userData.isSelector = true;
+  return group;
 }
 
 function buildGlowingCellCube(cellSize, color = 0x38bdf8) {
@@ -400,13 +463,162 @@ function rebuildActiveScene(animateCam = true) {
   renderInspector();
 }
 
+/* ── Cubic Grid Selector (Overview cells & Quadrant sub-cells) ─────── */
+
+const OVERVIEW_CELL_UNITS = 2.5; // world units per overview grid cell (8 cells = 20 units, as before)
+const QUADRANT_CUBE_UNITS = 18;
+
+function overviewGridDims() {
+  return getUniverseGridDims(state.config);
+}
+
+function overviewGridSize() {
+  const d = overviewGridDims();
+  return [d.x * OVERVIEW_CELL_UNITS, d.y * OVERVIEW_CELL_UNITS, d.z * OVERVIEW_CELL_UNITS];
+}
+
+function quadrantSubDims() {
+  const n = QUADRANT_SUBGRID_DIVISIONS;
+  return { x: n, y: n, z: n };
+}
+
+/** World-space center of overview cell (x, y, z). */
+function overviewCellCenter(g) {
+  const d = overviewGridDims();
+  return [
+    (g.x + 0.5 - d.x * 0.5) * OVERVIEW_CELL_UNITS,
+    (g.y + 0.5 - d.y * 0.5) * OVERVIEW_CELL_UNITS,
+    (g.z + 0.5 - d.z * 0.5) * OVERVIEW_CELL_UNITS
+  ];
+}
+
+/** Converts normalized [-1, 1] overview coordinates to world units for the current rectangular grid. */
+function overviewNormToWorld(pos) {
+  const s = overviewGridSize();
+  return [pos[0] * s[0] * 0.5, pos[1] * s[1] * 0.5, pos[2] * s[2] * 0.5];
+}
+
+function quadrantSubCellCenterWorld(sc) {
+  const d = quadrantSubDims();
+  const h = QUADRANT_CUBE_UNITS * 0.5;
+  return [
+    subCellCenterNorm(sc.x, d.x) * h,
+    subCellCenterNorm(sc.y, d.y) * h,
+    subCellCenterNorm(sc.z, d.z) * h
+  ];
+}
+
+function galaxySubCell(g) {
+  const d = quadrantSubDims();
+  if (Array.isArray(g?.subCell) && g.subCell.length === 3) return { x: g.subCell[0], y: g.subCell[1], z: g.subCell[2] };
+  return {
+    x: subCellIndexFromNorm(g.pos[0], d.x),
+    y: subCellIndexFromNorm(g.pos[1], d.y),
+    z: subCellIndexFromNorm(g.pos[2], d.z)
+  };
+}
+
+function galaxiesInSubCell(sc) {
+  return (state.quadrant?.galaxies || []).filter((g) => {
+    const c = galaxySubCell(g);
+    return c.x === sc.x && c.y === sc.y && c.z === sc.z;
+  });
+}
+
+/** Keeps the quadrant sub-cell selector in sync with the selected galaxy (unless parked on an empty sub-cell). */
+function syncQuadrantSelector() {
+  const d = quadrantSubDims();
+  const g = state.selectedGalaxy;
+  if (!state.quadrantSelector) {
+    state.quadrantSelector = g ? galaxySubCell(g) : { x: 1, y: 1, z: 1 };
+    state.quadrantSelectorGalaxyId = g ? g.id : null;
+  } else if (g && g.id !== state.quadrantSelectorGalaxyId && !state.quadrantSelectorEmpty) {
+    state.quadrantSelector = galaxySubCell(g);
+    state.quadrantSelectorGalaxyId = g.id;
+  } else if (g && g.id !== state.quadrantSelectorGalaxyId && state.quadrantSelectorEmpty) {
+    // Selection changed elsewhere (e.g. a newly added galaxy): follow it.
+    state.quadrantSelector = galaxySubCell(g);
+    state.quadrantSelectorGalaxyId = g.id;
+    state.quadrantSelectorEmpty = false;
+  }
+  state.quadrantSelector = stepSelectorCell(state.quadrantSelector, { x: 0, y: 0, z: 0 }, d);
+  return state.quadrantSelector;
+}
+
+function currentSelectorCell() {
+  if (state.activeTier === "quadrant") return syncQuadrantSelector();
+  const c = state.selectedCell;
+  return c ? { x: c.grid.x, y: c.grid.y, z: c.grid.z } : { x: 0, y: 0, z: 0 };
+}
+
+function currentSelectorDims() {
+  return state.activeTier === "quadrant" ? quadrantSubDims() : overviewGridDims();
+}
+
+function selectorCellOccupied() {
+  if (state.activeTier === "quadrant") return galaxiesInSubCell(syncQuadrantSelector()).length > 0;
+  return state.selectedCell ? !isCellEmptyRegion(state.overview, state.selectedCell) : false;
+}
+
+/** Forces the selector strictly axis-aligned with the cubic grid frame. */
+function alignSelector() {
+  if (!highlightMeshRef) return;
+  highlightMeshRef.rotation.set(0, 0, 0);
+  highlightMeshRef.quaternion.identity();
+  highlightMeshRef.updateMatrix();
+}
+
+function placeSelectorAtCell(cell) {
+  if (!highlightMeshRef) return;
+  const p = state.activeTier === "quadrant" ? quadrantSubCellCenterWorld(cell) : overviewCellCenter(cell);
+  highlightMeshRef.position.set(p[0], p[1], p[2]);
+  alignSelector();
+}
+
+/** Moves the Overview/Quadrant selector to integer cell coordinates (clamped to grid bounds). */
+function setSelectorCell(target, opts = {}) {
+  const tier = state.activeTier;
+  if (tier !== "overview" && tier !== "quadrant") return null;
+  const dims = currentSelectorDims();
+  const cell = stepSelectorCell(target, { x: 0, y: 0, z: 0 }, dims);
+  if (tier === "overview") {
+    const c = findCellAtGrid(state.overview, cell.x, cell.y, cell.z);
+    if (c) state.selectedCell = c;
+  } else {
+    state.quadrantSelector = cell;
+    const inside = galaxiesInSubCell(cell);
+    if (inside.length > 0) {
+      // Prefer a galaxy already selected if it lives here, else the one nearest the sub-cell center
+      const keep = inside.find((g) => state.selectedGalaxy && g.id === state.selectedGalaxy.id);
+      const ctr = [subCellCenterNorm(cell.x, dims.x), subCellCenterNorm(cell.y, dims.y), subCellCenterNorm(cell.z, dims.z)];
+      const nearest = inside.slice().sort((a, b) => Math.hypot(a.pos[0] - ctr[0], a.pos[1] - ctr[1], a.pos[2] - ctr[2]) - Math.hypot(b.pos[0] - ctr[0], b.pos[1] - ctr[1], b.pos[2] - ctr[2]))[0];
+      state.selectedGalaxy = keep || nearest;
+      state.quadrantSelectorGalaxyId = state.selectedGalaxy.id;
+      state.quadrantSelectorEmpty = false;
+    } else {
+      state.quadrantSelectorEmpty = true;
+      state.quadrantSelectorGalaxyId = state.selectedGalaxy ? state.selectedGalaxy.id : null;
+    }
+  }
+  placeSelectorAtCell(cell);
+  if (opts.render !== false) {
+    updateViewportHud();
+    renderInspector();
+  }
+  return cell;
+}
+
+function nudgeSelector(dx, dy, dz) {
+  const cur = currentSelectorCell();
+  return setSelectorCell(stepSelectorCell(cur, { x: dx, y: dy, z: dz }, currentSelectorDims()));
+}
+
 function buildOverviewScene(animateCam) {
   const ov = state.overview;
-  const CUBE = 20;
-  const HALF = CUBE * 0.5;
-  const cellSpan = CUBE / ov.macroGridDivisions;
+  const dims = overviewGridDims();
+  const size = overviewGridSize();
 
-  gridLinesRef = buildVolumetricGrid(CUBE, 4, 0x526b8c, 0.45);
+  gridLinesRef = buildUniverseCellGrid(size, dims, 0x526b8c, 0.4);
   gridLinesRef.visible = state.showGrid;
   tierGroup.add(gridLinesRef);
 
@@ -414,8 +626,8 @@ function buildOverviewScene(animateCam) {
     const fVerts = [];
     const fCols = [];
     for (const f of ov.filaments) {
-      fVerts.push(f.from[0] * HALF, f.from[1] * HALF, f.from[2] * HALF);
-      fVerts.push(f.to[0] * HALF, f.to[1] * HALF, f.to[2] * HALF);
+      fVerts.push(...overviewNormToWorld(f.from));
+      fVerts.push(...overviewNormToWorld(f.to));
       const c = new THREE.Color().setHSL(0.64 + f.strength * 0.12, 0.72, 0.58);
       fCols.push(c.r, c.g, c.b, c.r, c.g, c.b);
     }
@@ -433,9 +645,7 @@ function buildOverviewScene(animateCam) {
     const tex = cl.hue === "blue" ? TEX_BLUE : cl.hue === "violet" ? TEX_VIOLET : TEX_GOLD;
     const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.92 });
     const sp = new THREE.Sprite(mat);
-    const sx = cl.pos[0] * HALF;
-    const sy = cl.pos[1] * HALF;
-    const sz = cl.pos[2] * HALF;
+    const [sx, sy, sz] = overviewNormToWorld(cl.pos);
     sp.position.set(sx, sy, sz);
     const scale = 1.45 + cl.density * 2.2;
     sp.scale.set(scale, scale, 1);
@@ -469,27 +679,32 @@ function buildOverviewScene(animateCam) {
   for (const d of ov.dustClouds) {
     const dm = new THREE.SpriteMaterial({ map: TEX_DUST, color: d.color, transparent: true, opacity: d.opacity, blending: THREE.AdditiveBlending, depthWrite: false });
     const sp = new THREE.Sprite(dm);
-    sp.position.set(d.pos[0] * HALF, d.pos[1] * HALF, d.pos[2] * HALF);
-    const sc = d.radius * CUBE * 0.9;
+    sp.position.set(...overviewNormToWorld(d.pos));
+    const sc = d.radius * Math.max(...size) * 0.9;
     sp.scale.set(sc, sc, 1);
     dustGroupRef.add(sp);
   }
   tierGroup.add(dustGroupRef);
 
   const sel = state.selectedCell || ov.cells[0];
-  highlightMeshRef = buildGlowingCellCube(cellSpan * 1.45, 0x38bdf8);
-  highlightMeshRef.position.set(sel.pos[0] * HALF, sel.pos[1] * HALF, sel.pos[2] * HALF);
+  // Selector is exactly one grid cell and always axis-aligned with the cubic grid (scene root child)
+  highlightMeshRef = buildGlowingSelectorBox([OVERVIEW_CELL_UNITS * 0.98, OVERVIEW_CELL_UNITS * 0.98, OVERVIEW_CELL_UNITS * 0.98], 0x38bdf8);
   tierGroup.add(highlightMeshRef);
+  placeSelectorAtCell(sel.grid);
 
-  if (animateCam && state.navMode === "orbit") flyCameraTo([17.5, 12.5, 21.5], [0, 0, 0]);
+  if (animateCam && state.navMode === "orbit") {
+    const k = Math.max(...size) / 20;
+    flyCameraTo([17.5 * k, 12.5 * k, 21.5 * k], [0, 0, 0]);
+  }
 }
 
 function buildQuadrantScene(animateCam) {
   const q = state.quadrant;
-  const CUBE = 18;
+  const CUBE = QUADRANT_CUBE_UNITS;
   const HALF = CUBE * 0.5;
+  const sub = quadrantSubDims();
 
-  gridLinesRef = buildVolumetricGrid(CUBE, 3, 0x38bdf8, 0.36);
+  gridLinesRef = buildUniverseCellGrid([CUBE, CUBE, CUBE], sub, 0x38bdf8, 0.36);
   gridLinesRef.visible = state.showGrid;
   tierGroup.add(gridLinesRef);
 
@@ -506,12 +721,20 @@ function buildQuadrantScene(animateCam) {
     sp.userData = { pickType: "galaxy", entity: g };
     gGroup.add(sp);
     pickables.push(sp);
-
-    if (state.selectedGalaxy && state.selectedGalaxy.id === g.id) {
-      gGroup.add(buildGlowingCellCube(sc * 0.9, 0x38bdf8));
-    }
     tierGroup.add(gGroup);
   }
+
+  // Axis-aligned selector: one quadrant sub-cell, parented to the scene root (never to a tilted galaxy disc)
+  const cellUnits = CUBE / sub.x;
+  highlightMeshRef = buildGlowingSelectorBox([CUBE / sub.x * 0.98, CUBE / sub.y * 0.98, CUBE / sub.z * 0.98], 0x38bdf8);
+  void cellUnits;
+  tierGroup.add(highlightMeshRef);
+  const selCell = syncQuadrantSelector();
+  if (!state.quadrantSelectorEmpty && state.selectedGalaxy && !galaxiesInSubCell(selCell).some((g) => g.id === state.selectedGalaxy.id)) {
+    state.quadrantSelector = galaxySubCell(state.selectedGalaxy);
+    state.quadrantSelectorGalaxyId = state.selectedGalaxy.id;
+  }
+  placeSelectorAtCell(state.quadrantSelector);
 
   if (animateCam && state.navMode === "orbit") flyCameraTo([14.5, 10.5, 16.5], [0, 0, 0]);
 }
@@ -990,6 +1213,10 @@ function regenerateUniverse() {
 
 function transitionToTier(tierId) {
   if (tierId === "quadrant" && state.selectedCell) {
+    if (state.quadrant && state.quadrant.cellId !== state.selectedCell.id) {
+      state.quadrantSelector = null;
+      state.quadrantSelectorEmpty = false;
+    }
     state.quadrant = generateQuadrant(state.selectedCell, state.config, state.names);
     if (!state.selectedGalaxy || state.selectedGalaxy.cellId !== state.selectedCell.id) {
       state.selectedGalaxy = state.quadrant.galaxies[0];
@@ -1112,10 +1339,26 @@ function enterFirstPersonSurface() {
 
 /* ── HUD & Breadcrumbs ────────────────────────────────────────────── */
 
+function fmtGly(v) {
+  return `${Number(v.toFixed(2))} Gly`;
+}
+
+/** Scale bar label reflecting the physical universe cube scale. */
+function tierScaleLabel(tierMeta) {
+  const sizeGly = Number(state.config?.universe?.sizeGly) || 1.0;
+  const d = getUniverseGridDims(state.config);
+  if (state.activeTier === "overview") return fmtGly(sizeGly);
+  if (state.activeTier === "quadrant") {
+    const mly = (sizeGly * 1000) / d.x;
+    return mly >= 1000 ? fmtGly(mly / 1000) : `${Number(mly.toFixed(1))} Mly`;
+  }
+  return tierMeta.unitLabel;
+}
+
 function updateViewportHud() {
   const tierMeta = SCALE_TIERS.find((t) => t.id === state.activeTier) || SCALE_TIERS[0];
   $("hud-kicker").textContent = `VIEW: ${tierMeta.label}`;
-  $("scale-label").textContent = tierMeta.unitLabel;
+  $("scale-label").textContent = tierScaleLabel(tierMeta);
 
   if (state.activeTier === "overview") {
     $("hud-title").textContent = "Galaxy Cluster (All)";
@@ -1189,7 +1432,10 @@ function refreshAuthoredUniverse(opts = {}) {
   const worldId = state.selectedWorld?.id;
   const activeBodyId = state.activeTier === "surface" ? continuousSpace?.activeBody?.id : null;
   state.overview = generateUniverseOverview(cfg, state.names);
-  state.selectedCell = state.overview.cells.find((c) => c.id === cellId) || state.overview.cells[0];
+  const prevGrid = state.selectedCell?.grid;
+  state.selectedCell = state.overview.cells.find((c) => c.id === cellId)
+    || (prevGrid && findCellAtGrid(state.overview, prevGrid.x, prevGrid.y, prevGrid.z))
+    || state.overview.cells[0];
   state.quadrant = generateQuadrant(state.selectedCell, cfg, state.names);
   state.selectedGalaxy = state.quadrant.galaxies.find((g) => g.id === galId) || state.quadrant.galaxies[0];
   state.galaxy = generateGalaxy(state.selectedGalaxy, cfg, state.names);
@@ -1252,6 +1498,25 @@ function selectAuthorBody(bodyId) {
   else { updateViewportHud(); renderInspector(); }
 }
 
+function selectorControlsHtml() {
+  const tier = state.activeTier;
+  if (tier !== "overview" && tier !== "quadrant") return "";
+  const cell = currentSelectorCell();
+  const dims = currentSelectorDims();
+  const occ = selectorCellOccupied();
+  const axis = (ax) => `<div class="sel-axis">
+      <button class="sel-step" data-sel-step="${ax}:-1" title="Move selector −${ax.toUpperCase()}">−${ax.toUpperCase()}</button>
+      <span class="sel-axis-val">${ax.toUpperCase()} ${cell[ax]}<small>/${dims[ax] - 1}</small></span>
+      <button class="sel-step" data-sel-step="${ax}:1" title="Move selector +${ax.toUpperCase()}">+${ax.toUpperCase()}</button>
+    </div>`;
+  const what = tier === "overview" ? "cluster" : "galaxy";
+  return `<div class="sel-panel" id="selector-panel">
+    <div class="sel-head"><span>SELECTOR · CELL (${cell.x}, ${cell.y}, ${cell.z})</span><span class="sel-state ${occ ? "occ" : "empty"}">${occ ? "Occupied" : "Empty"}</span></div>
+    <div class="sel-axes">${axis("x")}${axis("y")}${axis("z")}</div>
+    <div class="auth-note">${occ ? `Occupied region — contains ${tier === "overview" ? "a galaxy cluster" : "galaxies"}.` : `Empty region — ready to add a ${what}.`} Grid ${dims.x}×${dims.y}×${dims.z}. Tap an empty spot in the 3D view, use the steppers, or arrow keys / [ ] for Y.</div>
+  </div>`;
+}
+
 function authoringPanelHtml() {
   const tier = state.activeTier;
   const cfg = state.config;
@@ -1266,7 +1531,8 @@ function authoringPanelHtml() {
       ${btn("auth-add-cluster", "+ ADD GALAXY CLUSTER", "add", "Add a new procedural galaxy cluster inside the selected cubic cell")}
       ${btn("auth-reseed-quadrant", "⟳ RESEED QUADRANT", "", "Fresh seed variation for the selected cubic cell / quadrant only")}
     </div>
-    <div class="auth-note">Selected cell: <b>${escapeHtml(c?.name || "")}</b> · ${escapeHtml(c?.regionType || "")}${c?.addedClusterCount ? ` · +${c.addedClusterCount} added cluster(s)` : ""}${c?.reseeded ? " · reseeded" : ""}. Other cells stay untouched.</div>`;
+    <div class="auth-note">Selected cell: <b>${escapeHtml(c?.name || "")}</b> · ${escapeHtml(c?.regionType || "")}${c?.addedClusterCount ? ` · +${c.addedClusterCount} added cluster(s)` : ""}${c?.reseeded ? " · reseeded" : ""}. Other cells stay untouched.</div>
+    ${selectorControlsHtml()}`;
   } else if (tier === "quadrant") {
     const g = state.selectedGalaxy;
     title = `QUADRANT ${escapeHtml(state.quadrant?.quadrantCode || "")} · ${state.quadrant?.galaxies.length || 0} GALAXIES`;
@@ -1274,7 +1540,8 @@ function authoringPanelHtml() {
       ${btn("auth-add-galaxy", "+ ADD GALAXY", "add", "Procedurally generate and add a new galaxy into this quadrant")}
       ${btn("auth-reseed-galaxy", "⟳ RESEED GALAXY", "", "New seed iteration for the selected galaxy only (shape, arms, star systems, planets)")}
     </div>
-    <div class="auth-note">Selected galaxy: <b>${escapeHtml(g?.name || "")}</b> · ${escapeHtml(g?.type || "")} · ${g?.arms || 0} arms${g?.added ? " · added" : ""}</div>`;
+    <div class="auth-note">${state.quadrantSelectorEmpty ? `Selector on empty sub-cell — <b>+ ADD GALAXY</b> places a new galaxy at its center.` : `Selected galaxy: <b>${escapeHtml(g?.name || "")}</b> · ${escapeHtml(g?.type || "")} · ${g?.arms || 0} arms${g?.added ? " · added" : ""}`}</div>
+    ${selectorControlsHtml()}`;
   } else if (tier === "galaxy") {
     const s = state.selectedStarSystem;
     title = `GALAXY · ${escapeHtml(state.galaxy?.name || "")}`;
@@ -1330,9 +1597,9 @@ function bindAuthoringPanel() {
   on("auth-add-cluster", () => {
     const c = state.selectedCell;
     if (!c) return;
-    const e = addGalaxyCluster(state.config, c.id);
+    const e = addGalaxyCluster(state.config, c.id, c.grid);
     refreshAuthoredUniverse();
-    showToast(`Added galaxy cluster ${e.id} inside ${c.displayCode}`);
+    showToast(`Added galaxy cluster ${e.id} inside cell (${c.grid.x}, ${c.grid.y}, ${c.grid.z}) · ${c.displayCode}`);
   });
   on("auth-reseed-quadrant", () => {
     const c = state.selectedCell;
@@ -1345,11 +1612,26 @@ function bindAuthoringPanel() {
   on("auth-add-galaxy", () => {
     const c = state.selectedCell;
     if (!c) return;
-    const e = addGalaxy(state.config, c.id);
+    const sc = syncQuadrantSelector();
+    const dims = quadrantSubDims();
+    const placement = {
+      pos: [subCellCenterNorm(sc.x, dims.x), subCellCenterNorm(sc.y, dims.y), subCellCenterNorm(sc.z, dims.z)],
+      subCell: [sc.x, sc.y, sc.z]
+    };
+    // Store under the stable coordinate key once the grid has been reshaped; otherwise legacy cell id
+    const key = cellCoordKey(c.grid) || c.id;
+    const e = addGalaxy(state.config, key, placement);
+    state.quadrantSelectorEmpty = false;
     refreshAuthoredUniverse();
     const g = state.quadrant.galaxies.find((x) => x.id === e.id);
-    if (g) { state.selectedGalaxy = g; rebuildActiveScene(false); }
-    showToast(`Added galaxy ${g?.name || e.id}`);
+    if (g) {
+      state.selectedGalaxy = g;
+      state.quadrantSelector = { x: sc.x, y: sc.y, z: sc.z };
+      state.quadrantSelectorGalaxyId = g.id;
+      state.quadrantSelectorEmpty = false;
+      rebuildActiveScene(false);
+    }
+    showToast(`Added galaxy ${g?.name || e.id} in sub-cell (${sc.x}, ${sc.y}, ${sc.z})`);
   });
   on("auth-reseed-galaxy", () => {
     const g = state.selectedGalaxy;
@@ -1435,6 +1717,14 @@ function bindAuthoringPanel() {
   inspectorEl.querySelectorAll("[data-author-body]").forEach((el) => {
     el.addEventListener("click", () => selectAuthorBody(el.dataset.authorBody));
   });
+  inspectorEl.querySelectorAll("[data-sel-step]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const [ax, dir] = b.dataset.selStep.split(":");
+      const d = { x: 0, y: 0, z: 0 };
+      d[ax] = Number(dir);
+      nudgeSelector(d.x, d.y, d.z);
+    });
+  });
 }
 
 /* ── Dynamic Side Inspector Rendering (All 8 Rail Tabs) ───────────── */
@@ -1442,7 +1732,14 @@ function bindAuthoringPanel() {
 function currentSelectionInfo() {
   if (state.activeTier === "overview" && state.selectedCell) {
     const c = state.selectedCell;
+    if (isCellEmptyRegion(state.overview, c)) {
+      return { id: c.id, title: `Empty Cell (${c.grid.x}, ${c.grid.y}, ${c.grid.z})`, name: c.name, k1: "Cell", v1: c.displayCode, k2: "Objects", v2: `${c.objectCount.toLocaleString()} · empty region`, nextLabel: "FLY INTO QUADRANT" };
+    }
     return { id: c.id, title: c.displayCode, name: c.name, k1: "Depth", v1: `${c.depthMly} Mly`, k2: "Objects", v2: c.objectCount.toLocaleString(), nextLabel: "FLY INTO QUADRANT" };
+  }
+  if (state.activeTier === "quadrant" && state.quadrantSelectorEmpty) {
+    const sc = syncQuadrantSelector();
+    return { id: "", title: `Empty Cell (${sc.x}, ${sc.y}, ${sc.z})`, name: "", k1: "Sub-cell", v1: `${sc.x}, ${sc.y}, ${sc.z}`, k2: "Galaxies", v2: "0 · empty region", nextLabel: null };
   }
   if (state.activeTier === "quadrant" && state.selectedGalaxy) {
     const g = state.selectedGalaxy;
@@ -1465,6 +1762,95 @@ function currentSelectionInfo() {
     return { id: w.id, title: `${w.name} Surface`, name: w.name, k1: "Eye Height", v1: FIRST_PERSON_EYE_HEIGHT_LABEL, k2: "Gravity", v2: `${w.gravityMs2} m/s²`, nextLabel: null };
   }
   return { id: "", title: "None", name: "", k1: "Depth", v1: "-", k2: "Objects", v2: "-", nextLabel: null };
+}
+
+function gridControlsHtml(cfg) {
+  const d = getUniverseGridDims(cfg);
+  const axis = (ax) => `<div class="grid-dim">
+      <span class="grid-dim-label">${ax.toUpperCase()}</span>
+      <div class="sel-axis">
+        <button class="sel-step" data-grid-step="${ax}:-1" title="${ax.toUpperCase()} −1">−</button>
+        <input class="field-input grid-dim-input" type="number" min="${GRID_DIM_MIN}" max="${GRID_DIM_MAX}" step="1" value="${d[ax]}" data-grid-axis="${ax}" aria-label="Grid ${ax.toUpperCase()}">
+        <button class="sel-step" data-grid-step="${ax}:1" title="${ax.toUpperCase()} +1">+</button>
+      </div>
+    </div>`;
+  return `<div class="grid-controls" id="grid-controls">
+    <div class="field-label">Grid Dimensions (X × Y × Z) · <b id="grid-dims-readout">${d.x} × ${d.y} × ${d.z}</b></div>
+    <div class="grid-dims">${axis("x")}${axis("y")}${axis("z")}</div>
+    <div class="grid-quick">
+      <button class="auth-btn add" id="btn-grid-expand" title="Add one cell on every axis">+1 ALL AXES (EXPAND)</button>
+      <button class="auth-btn" id="btn-grid-shrink" title="Remove one cell on every axis">−1 ALL AXES</button>
+      <button class="auth-btn" id="btn-grid-symmetric" title="Make Y and Z match X (symmetric cube)">SYMMETRIC CUBE</button>
+    </div>
+    <div class="grid-quick presets">
+      ${[[4, 4, 4], [6, 6, 6], [8, 8, 8], [8, 4, 8]].map(([x, y, z]) => `<button class="preset-btn ${d.x === x && d.y === y && d.z === z ? "active" : ""}" data-grid-preset="${x},${y},${z}">${x === y && y === z ? `${x}³` : `${x}×${y}×${z}`}</button>`).join("")}
+    </div>
+    <div class="auth-note">${GRID_DIM_MIN}–${GRID_DIM_MAX} cells per axis. Authored clusters stay at their cell coordinates when the grid expands or reshapes.</div>
+  </div>`;
+}
+
+/** Applies new grid dimensions / physical scale while preserving authored content and the selector cell. */
+function applyUniverseGridChange(x, y, z, sizeGly = null) {
+  const cfg = state.config;
+  const prevGrid = state.selectedCell ? { ...state.selectedCell.grid } : null;
+  const dims = setUniverseGridDimensions(cfg, x, y, z);
+  if (sizeGly != null) setUniverseSizeGly(cfg, sizeGly);
+  state.overview = generateUniverseOverview(cfg, state.names);
+  if (prevGrid) {
+    const c = stepSelectorCell(prevGrid, { x: 0, y: 0, z: 0 }, dims);
+    state.selectedCell = findCellAtGrid(state.overview, c.x, c.y, c.z) || state.overview.cells[0];
+  } else {
+    state.selectedCell = state.overview.cells.find((c) => c.id === state.overview.defaultCellId) || state.overview.cells[0];
+  }
+  state.quadrant = generateQuadrant(state.selectedCell, cfg, state.names);
+  if (!state.selectedGalaxy || state.selectedGalaxy.cellId !== state.selectedCell.id) {
+    state.selectedGalaxy = state.quadrant.galaxies[0];
+    state.quadrantSelector = null;
+    state.quadrantSelectorEmpty = false;
+  }
+  state.galaxy = generateGalaxy(state.selectedGalaxy, cfg, state.names);
+  if (!state.selectedStarSystem || state.selectedStarSystem.galaxyId !== state.selectedGalaxy.id) state.selectedStarSystem = state.galaxy.starSystems[0];
+  state.starSystem = generateStarSystem(state.selectedStarSystem, cfg, state.names);
+  if (!state.selectedWorld || state.selectedWorld.starSystemId !== state.starSystem.id) state.selectedWorld = state.starSystem.planets[0];
+  state.world = generateWorldDetail(state.selectedWorld, cfg, state.names);
+  rebuildActiveScene(state.activeTier === "overview");
+  return dims;
+}
+
+function bindGridControls() {
+  const cfg = state.config;
+  const d = getUniverseGridDims(cfg);
+  const apply = (x, y, z, label) => {
+    const nd = applyUniverseGridChange(x, y, z);
+    showToast(`${label || "Universe grid"} → ${nd.x} × ${nd.y} × ${nd.z} cells (${nd.x * nd.y * nd.z} cells)`);
+  };
+  inspectorEl.querySelectorAll("[data-grid-step]").forEach((b) => b.addEventListener("click", () => {
+    const [ax, dir] = b.dataset.gridStep.split(":");
+    const n = { ...d };
+    n[ax] += Number(dir);
+    apply(n.x, n.y, n.z);
+  }));
+  inspectorEl.querySelectorAll("[data-grid-axis]").forEach((inp) => inp.addEventListener("change", () => {
+    const n = { ...d };
+    n[inp.dataset.gridAxis] = parseInt(inp.value, 10);
+    apply(n.x, n.y, n.z);
+  }));
+  inspectorEl.querySelectorAll("[data-grid-preset]").forEach((b) => b.addEventListener("click", () => {
+    const [x, y, z] = b.dataset.gridPreset.split(",").map(Number);
+    apply(x, y, z, "Grid preset");
+  }));
+  const on = (id, fn) => { const el = $(id); if (el) el.addEventListener("click", fn); };
+  on("btn-grid-expand", () => apply(d.x + 1, d.y + 1, d.z + 1, "Expanded grid"));
+  on("btn-grid-shrink", () => apply(d.x - 1, d.y - 1, d.z - 1, "Contracted grid"));
+  on("btn-grid-symmetric", () => apply(d.x, d.x, d.x, "Symmetric cube"));
+  const setScale = (v) => {
+    applyUniverseGridChange(d.x, d.y, d.z, v);
+    showToast(`Universe cube scale → ${cfg.universe.sizeGly} Gly`);
+  };
+  const sc = $("inp-univ-scale");
+  if (sc) sc.addEventListener("change", (e) => setScale(parseFloat(e.target.value)));
+  on("btn-scale-down", () => setScale(Number(cfg.universe.sizeGly) - 0.5));
+  on("btn-scale-up", () => setScale(Number(cfg.universe.sizeGly) + 0.5));
 }
 
 function renderInspector() {
@@ -1534,11 +1920,20 @@ function renderInspector() {
 
       <div class="insp-section">
         <div class="insp-sec-title">VOLUMETRIC UNIVERSE</div>
+        ${gridControlsHtml(cfg)}
         <div class="field-row">
           <span class="field-label">Universe Size</span>
           <select class="field-select" id="inp-univ-size">
-            ${[0.5, 1.0, 2.0, 10.0, 93.0].map((v) => `<option value="${v}" ${cfg.universe.sizeGly === v ? "selected" : ""}>${v.toFixed(1)} Gly³</option>`).join("")}
+            ${Array.from(new Set([0.5, 1.0, 2.0, 10.0, 93.0, Number(cfg.universe.sizeGly)])).sort((a, b) => a - b).map((v) => `<option value="${v}" ${cfg.universe.sizeGly === v ? "selected" : ""}>${v.toFixed(1)} Gly³</option>`).join("")}
           </select>
+        </div>
+        <div class="field-row">
+          <span class="field-label">Cube Scale (Gly)</span>
+          <div class="seed-wrap scale-wrap">
+            <button class="icon-sm-btn" id="btn-scale-down" title="Shrink physical scale by 0.5 Gly">−</button>
+            <input class="field-input" id="inp-univ-scale" type="number" min="0.1" max="93" step="0.5" value="${Number(cfg.universe.sizeGly)}" title="Physical extent of the universe cube along X (0.1 – 93 Gly)">
+            <button class="icon-sm-btn" id="btn-scale-up" title="Expand physical scale by 0.5 Gly">+</button>
+          </div>
         </div>
         <div class="field-row">
           <span class="field-label">Cell Resolution</span>
@@ -1548,7 +1943,7 @@ function renderInspector() {
         </div>
         <div class="field-row">
           <span class="field-label">Total Cells</span>
-          <input class="field-input" readonly value="${cfg.universe.totalCells.toLocaleString()}">
+          <input class="field-input" readonly id="inp-total-cells" value="${(() => { const d = getUniverseGridDims(cfg); return `${(d.x * d.y * d.z).toLocaleString()} cells`; })()}" title="${(() => { const d = getUniverseGridDims(cfg); return `${d.x} × ${d.y} × ${d.z} grid cells · ${cfg.universe.totalCells.toLocaleString()} volumetric resolution cells`; })()}">
         </div>
         <div class="field-row">
           <span class="field-label">Generation Seed</span>
@@ -1591,7 +1986,8 @@ function renderInspector() {
       rebuildActiveScene(false);
       showToast(`Quality preset set to ${b.dataset.preset}`);
     }));
-    $("inp-univ-size").addEventListener("change", (e) => { cfg.universe.sizeGly = parseFloat(e.target.value) || 1.0; regenerateUniverse(); });
+    $("inp-univ-size").addEventListener("change", (e) => { const d = getUniverseGridDims(cfg); applyUniverseGridChange(d.x, d.y, d.z, parseFloat(e.target.value) || 1.0); });
+    bindGridControls();
     $("inp-cell-res").addEventListener("change", (e) => { setCellResolution(cfg, parseInt(e.target.value, 10)); regenerateUniverse(); });
     $("inp-seed").addEventListener("change", (e) => { cfg.universe.seed = e.target.value.trim() || "VU-7G4K-92LM"; regenerateUniverse(); });
     $("btn-rand-seed").addEventListener("click", () => { cfg.universe.seed = randomSeedString(); regenerateUniverse(); });
@@ -1992,15 +2388,94 @@ canvas.addEventListener("pointermove", (e) => {
   }
 });
 
+let tapStart = null;
+canvas.addEventListener("pointerdown", (e) => { tapStart = { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId }; }, true);
+
+function wasShortTap(e) {
+  if (!tapStart) return true;
+  return Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) <= 7;
+}
+
+/**
+ * Raycasts a tap that missed every cluster/galaxy against the selector's horizontal slice plane,
+ * falling back to the bounding cube faces / closest point inside the cube. Returns a cell or null.
+ */
+function pickGridCellFromTap(clientX, clientY) {
+  const tier = state.activeTier;
+  if (tier !== "overview" && tier !== "quadrant") return null;
+  const rect = canvas.getBoundingClientRect();
+  pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+  const dims = currentSelectorDims();
+  const size = tier === "overview" ? overviewGridSize() : [QUADRANT_CUBE_UNITS, QUADRANT_CUBE_UNITS, QUADRANT_CUBE_UNITS];
+  const half = size.map((v) => v * 0.5);
+  const cur = currentSelectorCell();
+  const curCenter = tier === "overview" ? overviewCellCenter(cur) : quadrantSubCellCenterWorld(cur);
+  const ray = raycaster.ray;
+  const inside = (p, pad = 1e-6) => Math.abs(p.x) <= half[0] + pad && Math.abs(p.y) <= half[1] + pad && Math.abs(p.z) <= half[2] + pad;
+  let p = null;
+  // 1) Horizontal slice plane through the current selector cell
+  const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -curCenter[1]);
+  const hitPlane = new THREE.Vector3();
+  if (ray.intersectPlane(plane, hitPlane) && inside(hitPlane)) p = hitPlane.clone();
+  // 2) Bounding cube entry point
+  if (!p) {
+    const box = new THREE.Box3(new THREE.Vector3(-half[0], -half[1], -half[2]), new THREE.Vector3(half[0], half[1], half[2]));
+    const hb = new THREE.Vector3();
+    if (box.containsPoint(ray.origin)) p = ray.origin.clone();
+    else if (ray.intersectBox(box, hb)) p = hb.clone();
+  }
+  // 3) Closest point on the ray to the cube, if it passes near the cube
+  if (!p) {
+    const box = new THREE.Box3(new THREE.Vector3(-half[0], -half[1], -half[2]), new THREE.Vector3(half[0], half[1], half[2]));
+    const onRay = new THREE.Vector3();
+    const onBox = new THREE.Vector3();
+    // sample along ray for closest approach to box center
+    let best = Infinity, bestP = null;
+    for (let t = 0; t < 400; t += 0.5) {
+      const q = ray.at(t, new THREE.Vector3());
+      box.clampPoint(q, onBox);
+      const d = q.distanceTo(onBox);
+      if (d < best) { best = d; bestP = onBox.clone(); }
+    }
+    void onRay;
+    const tol = Math.max(...size) * 0.08;
+    if (bestP && best <= tol) p = bestP;
+  }
+  if (!p) return null;
+  const idx = (v, h, n) => Math.max(0, Math.min(n - 1, Math.floor(((v + h) / (2 * h)) * n)));
+  return {
+    x: idx(p.x, half[0], dims.x),
+    y: tier === "overview" || !inside(p) ? idx(p.y, half[1], dims.y) : cur.y,
+    z: idx(p.z, half[2], dims.z)
+  };
+}
+
 canvas.addEventListener("click", (e) => {
   if (state.navMode !== "orbit") return;
+  if (!wasShortTap(e)) return; // orbit drag, not a tap
   const hit = hitTest(e.clientX, e.clientY);
-  if (!hit || !hit.userData?.entity) return;
+  if (!hit || !hit.userData?.entity) {
+    const cell = pickGridCellFromTap(e.clientX, e.clientY);
+    if (cell) {
+      setSelectorCell(cell);
+      const occ = selectorCellOccupied();
+      showToast(`${occ ? "Selector moved to cell" : "Empty cell selected"} (${cell.x}, ${cell.y}, ${cell.z})`);
+    }
+    return;
+  }
   const { pickType, entity } = hit.userData;
   if (pickType === "cell") {
     state.selectedCell = entity;
-    if (highlightMeshRef) highlightMeshRef.position.set(entity.pos[0] * 10, entity.pos[1] * 10, entity.pos[2] * 10);
-  } else if (pickType === "galaxy") state.selectedGalaxy = entity;
+    placeSelectorAtCell(entity.grid);
+  } else if (pickType === "galaxy") {
+    state.selectedGalaxy = entity;
+    state.quadrantSelector = galaxySubCell(entity);
+    state.quadrantSelectorGalaxyId = entity.id;
+    state.quadrantSelectorEmpty = false;
+    placeSelectorAtCell(state.quadrantSelector);
+  }
   else if (pickType === "star-system") state.selectedStarSystem = entity;
   else if (pickType === "world") state.selectedWorld = entity;
   renderInspector();
@@ -2202,6 +2677,19 @@ window.addEventListener("keydown", (e) => {
   keysPressed.add(e.code);
   if (e.code === "KeyR") $("btn-reset-view").click();
   if (e.code === "Escape") stepUpTier();
+  if ((state.activeTier === "overview" || state.activeTier === "quadrant") && state.navMode === "orbit" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const nudges = {
+      ArrowLeft: [-1, 0, 0], ArrowRight: [1, 0, 0],
+      ArrowDown: [0, 0, 1], ArrowUp: [0, 0, -1],
+      PageUp: [0, 1, 0], PageDown: [0, -1, 0],
+      BracketRight: [0, 1, 0], BracketLeft: [0, -1, 0]
+    };
+    const n = nudges[e.code];
+    if (n) {
+      e.preventDefault();
+      nudgeSelector(n[0], n[1], n[2]);
+    }
+  }
 });
 window.addEventListener("keyup", (e) => keysPressed.delete(e.code));
 
@@ -2382,6 +2870,9 @@ function animate(now) {
     state.simTime += dt * state.simTimeRate * orbitalMul;
   }
 
+  // Selector boxes stay strictly axis-aligned with the cubic grid
+  alignSelector();
+
   // Scene Animations
   const timeScale = state.simPaused ? 0 : orbitalMul;
   for (const ref of animatedRefs) {
@@ -2457,7 +2948,15 @@ window.__VUE_ENGINE__ = {
   setSimTimeRate,
   jumpDayPhase,
   transitionToTier,
-  enterFirstPersonSurface
+  enterFirstPersonSurface,
+  get highlight() { return highlightMeshRef; },
+  get gridLines() { return gridLinesRef; },
+  get tierGroup() { return tierGroup; },
+  get camera() { return camera; },
+  setSelectorCell,
+  nudgeSelector,
+  currentSelectorCell,
+  applyUniverseGridChange
 };
 
 regenerateUniverse();

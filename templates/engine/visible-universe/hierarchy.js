@@ -34,13 +34,49 @@ function mixSeed(base, override) {
   return override == null ? base : hashString("override:" + (override >>> 0), ((base >>> 0) ^ (override >>> 0)) >>> 0);
 }
 
+/** Stable coordinate key so authored cell edits survive grid dimension changes. */
+export function cellCoordKey(grid) {
+  if (!grid) return null;
+  return `cell@${grid.x},${grid.y},${grid.z}`;
+}
+
+function cellSeedOverride(config, cell) {
+  const direct = seedOverrideFor(config, cell.id);
+  if (direct != null) return direct;
+  const key = cellCoordKey(cell.grid);
+  return key ? seedOverrideFor(config, key) : null;
+}
+
+function addedGalaxiesForCell(config, cell) {
+  const map = (authOf(config) && authOf(config).addedGalaxies) || {};
+  const out = [];
+  const key = cellCoordKey(cell && cell.grid);
+  if (key && Array.isArray(map[key])) out.push(...map[key]);
+  if (cell && cell.id && Array.isArray(map[cell.id]) && cell.id !== key) out.push(...map[cell.id]);
+  return out;
+}
+
+/** Stamps grid coordinates onto legacy added clusters (keyed by linear cell id only). */
+function stampAddedClusterGrids(cells, config) {
+  const a = authOf(config);
+  if (!a || !Array.isArray(a.addedClusters)) return;
+  const byId = new Map(cells.map((c) => [c.id, c]));
+  for (const add of a.addedClusters) {
+    if (add.grid && Number.isFinite(add.grid.x)) continue;
+    const cell = byId.get(add.cellId);
+    if (cell) add.grid = { x: cell.grid.x, y: cell.grid.y, z: cell.grid.z };
+  }
+}
+
 /** Promotes reseeded cells and injects user-added galaxy clusters into the overview grid. */
 function applyOverviewAuthoring(cells, clusters, config) {
   const a = authOf(config);
   if (!a) return;
   const byId = new Map(cells.map((c) => [c.id, c]));
+  stampAddedClusterGrids(cells, config);
+  const byCoord = new Map(cells.map((c) => [cellCoordKey(c.grid), c]));
   for (const cell of cells) {
-    if (seedOverrideFor(config, cell.id) != null) {
+    if (cellSeedOverride(config, cell) != null) {
       cell.reseeded = true;
       if (cell.regionType !== "GALAXY_CLUSTER") {
         cell.regionType = "GALAXY_CLUSTER";
@@ -58,8 +94,11 @@ function applyOverviewAuthoring(cells, clusters, config) {
     }
   }
   for (const add of (a.addedClusters || [])) {
-    const cell = byId.get(add.cellId);
-    if (!cell) continue;
+    // Prefer stable grid coordinates (survive X×Y×Z reshapes); fall back to legacy linear id.
+    const cell = (add.grid && Number.isFinite(add.grid.x))
+      ? byCoord.get(cellCoordKey(add.grid))
+      : byId.get(add.cellId);
+    if (!cell) continue; // outside current bounds: kept in authoring, restored when expanded again
     const rng = mulberry32((add.seed >>> 0) || 1);
     if (cell.regionType !== "GALAXY_CLUSTER") {
       cell.regionType = "GALAXY_CLUSTER";
@@ -168,10 +207,12 @@ function pickSpectralClass(rng) {
 
 /* ── Tier 1: Visible Universe Overview ────────────────────────────── */
 
-export function formatCellId(gx, gy, gz, div = 8) {
-  const linear = gz * div * div + gy * div + gx;
+export function formatCellId(gx, gy, gz, div = 8, dims = null) {
+  const dx = dims ? dims.x : div;
+  const dy = dims ? dims.y : div;
+  const linear = gz * dx * dy + gy * dx + gx;
   const cellNum = String(linear + 1).padStart(4, "0");
-  const quadIdx = (gx >= div / 2 ? 1 : 0) + (gy >= div / 2 ? 2 : 0) + 1;
+  const quadIdx = (gx >= dx / 2 ? 1 : 0) + (gy >= dy / 2 ? 2 : 0) + 1;
   const subIdx = gz * 4 + (gy % 4) + 1;
   return {
     id: `C-${cellNum}`,
@@ -183,7 +224,8 @@ export function formatCellId(gx, gy, gz, div = 8) {
 export function generateUniverseOverview(configInput, nameRegistry = null) {
   const config = configInput || createGlobalConfig();
   const baseSeed = parseSeed(config.universe.seed);
-  const div = config.universe.macroGridDivisions || 8;
+  const dims = getUniverseGridDims(config);
+  const div = dims.x;
   const sizeGly = config.universe.sizeGly || 1.0;
   const cellRes = config.universe.cellResolution || 128;
   const cosmicWebEnabled = isPluginEnabled(config, "cosmic-web-core");
@@ -194,15 +236,14 @@ export function generateUniverseOverview(configInput, nameRegistry = null) {
   const voids = [];
   const dustClouds = [];
 
-  const half = div * 0.5;
   const spanMly = sizeGly * 1000;
 
-  for (let gz = 0; gz < div; gz++) {
-    for (let gy = 0; gy < div; gy++) {
-      for (let gx = 0; gx < div; gx++) {
-        const nx = (gx + 0.5) / div;
-        const ny = (gy + 0.5) / div;
-        const nz = (gz + 0.5) / div;
+  for (let gz = 0; gz < dims.z; gz++) {
+    for (let gy = 0; gy < dims.y; gy++) {
+      for (let gx = 0; gx < dims.x; gx++) {
+        const nx = (gx + 0.5) / dims.x;
+        const ny = (gy + 0.5) / dims.y;
+        const nz = (gz + 0.5) / dims.z;
 
         const webSignal = cosmicWebEnabled
           ? ridgedFbm3D(nx * 2.8, ny * 2.8, nz * 2.8, baseSeed + 17, 4)
@@ -214,17 +255,21 @@ export function generateUniverseOverview(configInput, nameRegistry = null) {
         if (density >= config.universe.clusterThreshold) regionType = "GALAXY_CLUSTER";
         else if (density <= config.universe.voidThreshold) regionType = "VOID_REGION";
 
-        const codes = formatCellId(gx, gy, gz, div);
-        const cellSeed = mixSeed(hashString(`${config.universe.seed}:${codes.id}`, baseSeed), seedOverrideFor(config, codes.id));
+        const codes = formatCellId(gx, gy, gz, div, dims);
+        const gridRef = { x: gx, y: gy, z: gz };
+        const cellSeed = mixSeed(
+          hashString(`${config.universe.seed}:${codes.id}`, baseSeed),
+          seedOverrideFor(config, codes.id) ?? seedOverrideFor(config, cellCoordKey(gridRef))
+        );
         const rng = mulberry32(cellSeed);
         const proceduralLabel = proceduralName(rng, regionType === "VOID_REGION" ? "Void" : "Cluster");
 
-        // Normalized cube coordinates in [-1, 1]
-        const px = (gx + 0.5 - half) / half;
-        const py = (gy + 0.5 - half) / half;
-        const pz = (gz + 0.5 - half) / half;
+        // Normalized cube coordinates in [-1, 1] per axis (supports non-cubic X×Y×Z grids)
+        const px = ((gx + 0.5) / dims.x) * 2 - 1;
+        const py = ((gy + 0.5) / dims.y) * 2 - 1;
+        const pz = ((gz + 0.5) / dims.z) * 2 - 1;
 
-        const depthMly = Math.round(((gz + 0.5) / div) * spanMly);
+        const depthMly = Math.round(((gz + 0.5) / dims.z) * spanMly);
         const objectCount = regionType === "GALAXY_CLUSTER"
           ? Math.round(900 + density * 1400)
           : regionType === "GALAXY_FILAMENT"
@@ -254,9 +299,9 @@ export function generateUniverseOverview(configInput, nameRegistry = null) {
             id: `${codes.id}-cl`,
             cellId: codes.id,
             pos: [
-              px + (rng() - 0.5) * (1.2 / div),
-              py + (rng() - 0.5) * (1.2 / div),
-              pz + (rng() - 0.5) * (1.2 / div)
+              px + (rng() - 0.5) * (1.2 / dims.x),
+              py + (rng() - 0.5) * (1.2 / dims.y),
+              pz + (rng() - 0.5) * (1.2 / dims.z)
             ],
             density,
             radius: 0.08 + density * 0.14,
@@ -312,8 +357,7 @@ export function generateUniverseOverview(configInput, nameRegistry = null) {
   applyOverviewAuthoring(cells, clusters, config);
 
   // Default featured cell near the volumetric center (matches mockup highlight!)
-  const centerIdx = Math.floor(div / 2) * div * div + Math.floor(div / 2) * div + Math.floor(div / 2);
-  const defaultCell = cells[centerIdx] || cells[0];
+  const defaultCell = cells.find((c) => c.grid.x === Math.floor(dims.x / 2) && c.grid.y === Math.floor(dims.y / 2) && c.grid.z === Math.floor(dims.z / 2)) || cells[0];
 
   return {
     tier: "overview",
@@ -322,6 +366,8 @@ export function generateUniverseOverview(configInput, nameRegistry = null) {
     cellResolution: cellRes,
     totalCells: cellRes * cellRes * cellRes,
     macroGridDivisions: div,
+    gridDims: { x: dims.x, y: dims.y, z: dims.z },
+    gridCellCount: dims.x * dims.y * dims.z,
     defaultCellId: defaultCell.id,
     cells,
     clusters,
@@ -339,7 +385,11 @@ export function generateQuadrant(cell, configInput, nameRegistry = null) {
   const config = configInput || createGlobalConfig();
   const baseSeed = parseSeed(config.universe.seed);
   const cellId = typeof cell === "string" ? cell : cell.id;
-  const qSeed = mixSeed(hashString(`${config.universe.seed}:quadrant:${cellId}`, baseSeed), seedOverrideFor(config, cellId));
+  const cellCoord = typeof cell === "object" ? cellCoordKey(cell.grid) : null;
+  const qSeed = mixSeed(
+    hashString(`${config.universe.seed}:quadrant:${cellId}`, baseSeed),
+    seedOverrideFor(config, cellId) ?? (cellCoord ? seedOverrideFor(config, cellCoord) : null)
+  );
   const rng = mulberry32(qSeed);
 
   const density = typeof cell === "object" && cell.density != null ? cell.density : 0.65;
@@ -384,17 +434,21 @@ export function generateQuadrant(cell, configInput, nameRegistry = null) {
     if (ov != null) regenerateGalaxyTraits(g, mixSeed(g.seed, ov), nameRegistry);
   }
   // User-added galaxies in this quadrant
-  const addedG = (authOf(config)?.addedGalaxies || {})[cellId] || [];
+  const addedG = typeof cell === "object" ? addedGalaxiesForCell(config, cell) : ((authOf(config)?.addedGalaxies || {})[cellId] || []);
   for (const add of addedG) {
     const rng = mulberry32((add.seed >>> 0) || 1);
     const g = {
       id: add.id,
       cellId,
       added: true,
-      pos: [(rng() - 0.5) * 1.55, (rng() - 0.5) * 1.35, (rng() - 0.5) * 1.55],
+      pos: Array.isArray(add.pos) && add.pos.length === 3 && add.pos.every(Number.isFinite)
+        ? [add.pos[0], add.pos[1], add.pos[2]] // placed at the selector sub-cell center
+        : [(rng() - 0.5) * 1.55, (rng() - 0.5) * 1.35, (rng() - 0.5) * 1.55],
       tilt: [(rng() - 0.5) * 1.4, rng() * 3.0, (rng() - 0.5) * 1.4],
       seed: add.seed >>> 0
     };
+    if (Array.isArray(add.subCell)) g.subCell = add.subCell.slice();
+    if (add.pos) g.placedAtSelector = true;
     regenerateGalaxyTraits(g, add.seed >>> 0, nameRegistry, rng);
     galaxies.push(g);
   }
@@ -1075,4 +1129,121 @@ export function generateWorldDetail(planetRef, configInput, nameRegistry = null)
     }
   }
   return detail;
+}
+
+/* ── Resizable Visible Universe Cube Grid (X × Y × Z) ─────────────── */
+
+export const GRID_DIM_MIN = 2;
+export const GRID_DIM_MAX = 16;
+export const UNIVERSE_SIZE_MIN_GLY = 0.1;
+export const UNIVERSE_SIZE_MAX_GLY = 93;
+export const QUADRANT_SUBGRID_DIVISIONS = 3;
+
+function clampGridDim(v, fallback) {
+  const n = Math.round(Number(v));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(GRID_DIM_MIN, Math.min(GRID_DIM_MAX, n));
+}
+
+/** Returns the authored universe cube grid dimensions {x, y, z} (defaults to macroGridDivisions³). */
+export function getUniverseGridDims(config) {
+  const u = (config && config.universe) || {};
+  const fb = clampGridDim(u.macroGridDivisions ?? 8, 8);
+  return {
+    x: clampGridDim(u.gridX ?? fb, fb),
+    y: clampGridDim(u.gridY ?? fb, fb),
+    z: clampGridDim(u.gridZ ?? fb, fb)
+  };
+}
+
+/**
+ * Migrates cell-keyed authoring (added clusters, added galaxies, cell reseeds) onto stable
+ * coordinate keys using the CURRENT grid, so a later reshape keeps edits at their coordinates.
+ */
+export function migrateCellAuthoringToCoords(config) {
+  const a = config && config.authoring;
+  if (!a) return;
+  const ov = generateUniverseOverview(config);
+  const byId = new Map(ov.cells.map((c) => [c.id, c]));
+  for (const add of a.addedClusters || []) {
+    if (add.grid && Number.isFinite(add.grid.x)) continue;
+    const c = byId.get(add.cellId);
+    if (c) add.grid = { x: c.grid.x, y: c.grid.y, z: c.grid.z };
+  }
+  if (a.addedGalaxies) {
+    for (const [id, list] of Object.entries(a.addedGalaxies)) {
+      if (id.startsWith("cell@")) continue;
+      const c = byId.get(id);
+      if (!c || !Array.isArray(list)) continue;
+      const key = cellCoordKey(c.grid);
+      a.addedGalaxies[key] = [...(a.addedGalaxies[key] || []), ...list];
+      delete a.addedGalaxies[id];
+    }
+  }
+  if (a.seedOverrides) {
+    for (const c of ov.cells) {
+      if (a.seedOverrides[c.id] != null) a.seedOverrides[cellCoordKey(c.grid)] = a.seedOverrides[c.id];
+    }
+  }
+}
+
+/**
+ * Sets the universe cube grid dimensions (each axis clamped to 2..16). Authored clusters and
+ * edits stay at their cell coordinates. Returns the new dims.
+ */
+export function setUniverseGridDimensions(config, x, y, z) {
+  if (!config.universe) config.universe = {};
+  migrateCellAuthoringToCoords(config);
+  const cur = getUniverseGridDims(config);
+  const dims = {
+    x: clampGridDim(x ?? cur.x, cur.x),
+    y: clampGridDim(y ?? cur.y, cur.y),
+    z: clampGridDim(z ?? cur.z, cur.z)
+  };
+  config.universe.gridX = dims.x;
+  config.universe.gridY = dims.y;
+  config.universe.gridZ = dims.z;
+  config.universe.macroGridDivisions = dims.x;
+  config.universe.gridCellCount = dims.x * dims.y * dims.z;
+  return dims;
+}
+
+/** Sets the physical universe extent in Gly (per X axis), clamped to a sane range. */
+export function setUniverseSizeGly(config, sizeGly) {
+  const n = Number(sizeGly);
+  if (!Number.isFinite(n)) return config.universe.sizeGly;
+  config.universe.sizeGly = Math.max(UNIVERSE_SIZE_MIN_GLY, Math.min(UNIVERSE_SIZE_MAX_GLY, Math.round(n * 100) / 100));
+  return config.universe.sizeGly;
+}
+
+/** Finds the overview cell at integer grid coordinates, or null. */
+export function findCellAtGrid(overview, x, y, z) {
+  if (!overview || !Array.isArray(overview.cells)) return null;
+  return overview.cells.find((c) => c.grid.x === x && c.grid.y === y && c.grid.z === z) || null;
+}
+
+/** True when the overview cell holds no galaxy cluster (empty region ready to add). */
+export function isCellEmptyRegion(overview, cell) {
+  if (!cell) return true;
+  return !(overview && overview.clusters || []).some((cl) => cl.cellId === cell.id);
+}
+
+/** Normalized [-1, 1] center of quadrant sub-cell index i along an axis with n divisions. */
+export function subCellCenterNorm(i, n = QUADRANT_SUBGRID_DIVISIONS) {
+  return -1 + (i + 0.5) * (2 / n);
+}
+
+/** Sub-cell index containing normalized coordinate p along an axis with n divisions. */
+export function subCellIndexFromNorm(p, n = QUADRANT_SUBGRID_DIVISIONS) {
+  return Math.max(0, Math.min(n - 1, Math.floor(((Number(p) || 0) + 1) * 0.5 * n)));
+}
+
+/** Steps a selector cell by (dx, dy, dz), clamped to [0 .. dim-1] on each axis. */
+export function stepSelectorCell(cell, delta, dims) {
+  const c = (v, d) => Math.max(0, Math.min(Math.max(1, d) - 1, Math.round(Number(v) || 0)));
+  return {
+    x: c((cell?.x ?? 0) + (delta?.x ?? 0), dims.x),
+    y: c((cell?.y ?? 0) + (delta?.y ?? 0), dims.y),
+    z: c((cell?.z ?? 0) + (delta?.z ?? 0), dims.z)
+  };
 }
