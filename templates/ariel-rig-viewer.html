@@ -257,6 +257,7 @@ try{
   softGnd.position.set(0,-4,0); softGnd.rotation.x=-Math.PI/2; envScene.add(softGnd);
   const envRT=pmrem.fromScene(envScene,0.04);
   scene.environment=envRT.texture;
+  scene.environmentIntensity=1.0;
   pmrem.dispose();
 }catch(e){ console.warn('PMREM env skipped:', e); }
 const hemi=new THREE.HemisphereLight(0xcfe4ff,0x4a3b32,0.95); scene.add(hemi);
@@ -272,6 +273,17 @@ key.userData.shadowKey=true;
 scene.add(key); scene.add(key.target);
 const rim=new THREE.DirectionalLight(0x8ec5ff,1.45); rim.position.set(3.2,2.4,-3.4); scene.add(rim);
 const fill=new THREE.DirectionalLight(0xffb894,0.45); fill.position.set(1.8,-0.8,2.2); scene.add(fill);
+// rim + fill cast soft shadows too, with their own clean frustums (acne-free bias, same as the key)
+for(const L of [rim,fill]){
+  L.castShadow=true;
+  L.shadow.mapSize.set(1024,1024);
+  L.shadow.camera.near=0.2; L.shadow.camera.far=16;
+  L.shadow.camera.left=-2.8; L.shadow.camera.right=2.8;
+  L.shadow.camera.top=2.8; L.shadow.camera.bottom=-1.6;
+  L.shadow.bias=-0.0004; L.shadow.normalBias=0.025;
+  L.shadow.camera.updateProjectionMatrix();
+  scene.add(L.target);
+}
 const shadowFloor=new THREE.Mesh(new THREE.PlaneGeometry(12,12),new THREE.ShadowMaterial({opacity:0.36}));
 shadowFloor.rotation.x=-Math.PI/2; shadowFloor.position.y=0.001; shadowFloor.receiveShadow=true; scene.add(shadowFloor);
 const grid=new THREE.GridHelper(4,16,0x7a8791,0x9aa5ad);grid.material.opacity=.35;grid.material.transparent=true;scene.add(grid);
@@ -742,6 +754,10 @@ function fitShadows(){
   key.position.set(cx-2.4,3.8+ext*0.4,cz+3.6);
   key.shadow.camera.left=-ext*1.25; key.shadow.camera.right=ext*1.25; key.shadow.camera.top=Math.max(2.8,bb.max.y+0.8)+ext*0.3; key.shadow.camera.bottom=-ext*1.1;
   key.shadow.camera.far=Math.max(16,ext*4+8); key.shadow.camera.updateProjectionMatrix();
+  for(const L of [rim,fill]){ L.target.position.set(cx,0,cz); L.target.updateMatrixWorld();
+    L.position.set(cx+(L===rim?3.2:1.8), L===rim?2.4+ext*0.3:-0.8, cz+(L===rim?-3.4:2.2));
+    const e=Math.max(2.8,ext*1.25); L.shadow.camera.left=-e; L.shadow.camera.right=e; L.shadow.camera.top=e; L.shadow.camera.bottom=-Math.max(1.6,ext*1.1);
+    L.shadow.camera.far=Math.max(16,ext*4+8); L.shadow.camera.updateProjectionMatrix(); }
   shadowFloor.scale.setScalar(Math.max(1,ext/2.6));
 }
 async function loadBoth(){
