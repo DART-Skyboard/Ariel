@@ -503,45 +503,142 @@ class AF_OT_assign_feedback(Operator):
 
 class AF_OT_demo(Operator):
     bl_idname = "arcflow.demo"
-    bl_label = "Add Demo Rig"
-    bl_description = "Pressurised RP-1 tank + pipe (cavities intersect) + chamber with a LOX tank, ready to Build"
+    bl_label = "Load Demo: Single Engine"
+    bl_description = "Single rocket engine from Blender primitives: RP-1 and LOX tanks, two pipes, chamber and nozzle, ready to Build"
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, ctx):
-        sc = ctx.scene
-        af = sc.arc_flow
-        if not af.fluids:
-            _add_fluid(sc, 'RP1'); _add_fluid(sc, 'LOX')
-        fu, ox = af.fluids[0].name, af.fluids[min(1, len(af.fluids) - 1)].name
-
-        def mk(name, vt, loc, role, **kw):
-            v, t = vt
-            me = bpy.data.meshes.new(name)
-            me.from_pydata(np.asarray(v, float).tolist(), [], np.asarray(t, int).tolist())
-            me.update()
-            o = bpy.data.objects.new(name, me)
-            ctx.collection.objects.link(o)
-            o.location = loc
-            for k, val in kw.items():
-                setattr(o.arc_flow, k, val)
-            o.arc_flow.role = role
-            return o
-        mk("AF_FuelTank", PR.uvsphere(r=1.0), (-3.5, 0, 1.2), 'CONTAINER', cavity_mode='SHELL', fluid=fu, pressure=6.0e5, fill_percent=75.0, material='ALUMINUM')
-        mk("AF_OxTank", PR.uvsphere(r=1.0), (2.2, 4.0, 1.2), 'CONTAINER', cavity_mode='SHELL', fluid=ox, pressure=6.0e5, fill_percent=75.0, material='ALUMINUM')
-        mk("AF_FuelLine", PR.tube(n=24, r0=0.3, r1=0.22, L=4.4), (-0.6, 0, 1.2), 'TRANSPORT', cavity_mode='SOLID', material='STAINLESS_STEEL')
-        mk("AF_OxLine", PR.tube(n=24, r0=0.3, r1=0.22, L=4.4, axis='y'), (2.2, 2.0, 1.2), 'TRANSPORT', cavity_mode='SOLID', material='STAINLESS_STEEL')
-        c = mk("AF_Chamber", PR.uvsphere(r=1.0), (2.2, 0.0, 1.2), 'CHAMBER', cavity_mode='SHELL', material='INCONEL')
-        c.scale = (1.0, 1.2, 1.0)
-        mk("AF_Nozzle", PR.tube(n=24, r0=0.45, r1=0.35, L=3.0, axis='z'), (2.2, 0.0, -0.2), 'CHAMBER', cavity_mode='SOLID', material='COPPER')
-        af.env.ground_auto = False
-        af.env.ground_z = -3.5
-        af.xray = True
-        runtime.mark_dirty()
-        self.report({'INFO'}, "Demo rig added (pipe ends already enter the tanks and the chamber). Press Build.")
+        from . import demos
+        self.report({'INFO'}, demos.build_single(ctx.scene))
         return {'FINISHED'}
 
 
-CLASSES = (AF_OT_add_fluid, AF_OT_add_pair, AF_OT_remove_fluid, AF_OT_add_phys, AF_OT_remove_phys, AF_OT_add_math, AF_OT_remove_math,
+# ----------------------------------------------------------------------------- Boolean projection (LOTBCBP)
+class AF_OT_build_cavities(Operator):
+    bl_idname = "arcflow.build_cavities"
+    bl_label = "Build Fluid Cavity"
+    bl_description = ("Find joints between parts (cavities that intersect) and create one non-destructive Fluid Cavity object per assembly: "
+                      "a live Boolean union of the connected cavities")
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, ctx):
+        from . import cavitybool
+        try:
+            rep = cavitybool.build_from_scene(ctx.scene)
+        except Exception as ex:
+            self.report({'ERROR'}, "Fluid Cavity failed: %s" % ex)
+            return {'CANCELLED'}
+        if not rep['assemblies']:
+            self.report({'WARNING'}, "No intersecting cavities found: nothing to union (%s)" % cavitybool.CV.summary(rep))
+        else:
+            self.report({'INFO'}, "%d Fluid Cavity object(s): %s" % (len(rep['assemblies']), cavitybool.CV.summary(rep)))
+        return {'FINISHED'}
+
+
+class AF_OT_clear_cavities(Operator):
+    bl_idname = "arcflow.clear_cavities"
+    bl_label = "Remove Fluid Cavities"
+    bl_description = "Delete the Fluid Cavity objects, their cavity sources and the joint cut modifiers"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, ctx):
+        from . import cavitybool
+        cavitybool.clear_cavities(ctx.scene)
+        return {'FINISHED'}
+
+
+# ----------------------------------------------------------------------------- environment
+class AF_OT_env_preset(Operator):
+    bl_idname = "arcflow.env_apply_preset"
+    bl_label = "Apply atmosphere preset"
+    bl_description = "Copy the selected atmosphere's pressure, temperature, gravity and gas mix into the settings below"
+
+    def execute(self, ctx):
+        from . import props
+        e = ctx.scene.arc_flow.env
+        if e.preset == 'CUSTOM':
+            self.report({'INFO'}, "Custom atmosphere: edit the values directly")
+            return {'CANCELLED'}
+        props.apply_atmosphere_preset(e)
+        runtime.mark_dirty()
+        return {'FINISHED'}
+
+
+class AF_OT_env_add_compound(Operator):
+    bl_idname = "arcflow.env_add_compound"
+    bl_label = "Add compound"
+    bl_options = {'REGISTER', 'UNDO'}
+    compound: EnumProperty(name="Compound", items=lambda s, c: _atm_items())
+
+    def execute(self, ctx):
+        e = ctx.scene.arc_flow.env
+        c = e.mix.add()
+        c.compound, c.fraction = self.compound, 0.01
+        e.use_mix = True
+        runtime.mark_dirty()
+        return {'FINISHED'}
+
+    def invoke(self, ctx, ev):
+        return ctx.window_manager.invoke_props_menu(self)
+
+
+def _atm_items():
+    from .core import atmosphere as ATM
+    return ATM.COMPOUND_ITEMS
+
+
+class AF_OT_env_remove_compound(Operator):
+    bl_idname = "arcflow.env_remove_compound"
+    bl_label = "Remove compound"
+    bl_options = {'REGISTER', 'UNDO'}
+    index: IntProperty()
+
+    def execute(self, ctx):
+        from . import props
+        e = ctx.scene.arc_flow.env
+        if 0 <= self.index < len(e.mix):
+            e.mix.remove(self.index)
+        props.recalc_density(e)
+        runtime.mark_dirty()
+        return {'FINISHED'}
+
+
+class AF_OT_env_normalise(Operator):
+    bl_idname = "arcflow.env_normalise"
+    bl_label = "Normalise mix"
+    bl_description = "Scale the mole fractions so they sum to 1"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, ctx):
+        from . import props
+        e = ctx.scene.arc_flow.env
+        tot = sum(c.fraction for c in e.mix)
+        if tot > 0:
+            props._applying[0] = True
+            try:
+                for c in e.mix:
+                    c.fraction = c.fraction / tot
+            finally:
+                props._applying[0] = False
+        props.recalc_density(e)
+        runtime.mark_dirty()
+        return {'FINISHED'}
+
+
+class AF_OT_env_look(Operator):
+    bl_idname = "arcflow.env_apply_look"
+    bl_label = "Apply environment look"
+    bl_description = "Environment asset hook: set the world colour and fog from the atmosphere and add a ground plane with a surface material"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, ctx):
+        from . import environment
+        self.report({'INFO'}, "Environment look: " + environment.apply_look(ctx.scene))
+        return {'FINISHED'}
+
+
+CLASSES = (AF_OT_build_cavities, AF_OT_clear_cavities, AF_OT_env_preset, AF_OT_env_add_compound, AF_OT_env_remove_compound,
+           AF_OT_env_normalise, AF_OT_env_look, AF_OT_add_fluid, AF_OT_add_pair, AF_OT_remove_fluid, AF_OT_add_phys, AF_OT_remove_phys, AF_OT_add_math, AF_OT_remove_math,
            AF_OT_math_term, AF_OT_part_preset, AF_OT_set_role, AF_OT_select_faces, AF_OT_assign_faces, AF_OT_build, AF_OT_record,
            AF_OT_stop, AF_OT_bake, AF_OT_refresh, AF_OT_cache_save, AF_OT_cache_import, AF_OT_cache_pack, AF_OT_cache_unpack,
            AF_OT_export_ply, AF_OT_export_abc, AF_OT_add_feedback_plane, AF_OT_assign_feedback, AF_OT_demo)

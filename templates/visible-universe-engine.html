@@ -1,0 +1,917 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Visible Universe Engine — World Map Creator | Radical Deepscale</title>
+<link rel="icon" type="image/svg+xml" href="/icons/visible-universe-engine-vue.svg">
+<style>
+  :root {
+    --bg-0: #06090f;
+    --bg-1: #0b1019;
+    --bg-2: #111824;
+    --bg-3: #172131;
+    --bg-hover: #1d293d;
+    --border: rgba(148, 163, 184, 0.16);
+    --border-hi: rgba(56, 189, 248, 0.45);
+    --accent: #38bdf8;
+    --accent-dim: rgba(56, 189, 248, 0.16);
+    --accent-2: #818cf8;
+    --purple: #a855f7;
+    --gold: #f59e0b;
+    --green: #22c55e;
+    --txt: #e2e8f0;
+    --txt-dim: #94a3b8;
+    --txt-muted: #64748b;
+    --font: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    --mono: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; height: 100dvh; overflow: hidden;
+    background: var(--bg-0); color: var(--txt);
+    font-family: var(--font); font-size: 12px;
+    user-select: none; -webkit-font-smoothing: antialiased;
+  }
+
+  /* ── Layout Shell ── */
+  #app {
+    display: grid;
+    grid-template-rows: 48px 1fr;
+    grid-template-columns: 74px 256px 1fr;
+    width: 100vw; height: 100vh; height: 100dvh;
+  }
+
+  /* ── Top Header Bar ── */
+  #topbar {
+    grid-column: 1 / -1;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 14px;
+    background: linear-gradient(180deg, #0e1522 0%, #090e17 100%);
+    border-bottom: 1px solid var(--border);
+    z-index: 40;
+  }
+  .brand-wrap { display: flex; align-items: center; gap: 11px; }
+  .brand-logo { width: 30px; height: 30px; border-radius: 7px; flex-shrink: 0; }
+  .brand-titles { display: flex; flex-direction: column; line-height: 1.15; }
+  .brand-name { font-size: 13.5px; font-weight: 700; letter-spacing: 0.9px; color: #f8fafc; }
+  .brand-sub { font-size: 9.5px; letter-spacing: 1.5px; color: var(--txt-dim); }
+  .project-select-wrap {
+    margin-left: 16px; display: flex; align-items: center; gap: 6px;
+  }
+  .project-select {
+    background: var(--bg-2); color: var(--txt);
+    border: 1px solid var(--border); border-radius: 5px;
+    padding: 5px 10px; font-size: 11.5px; font-family: var(--font);
+    outline: none; cursor: pointer;
+  }
+  .project-select:hover, .project-select:focus { border-color: var(--border-hi); }
+
+  .top-actions { display: flex; align-items: center; gap: 6px; }
+  .top-btn {
+    display: inline-flex; align-items: center; gap: 5px;
+    background: transparent; color: var(--txt-dim);
+    border: 1px solid transparent; border-radius: 5px;
+    padding: 5px 9px; font-size: 11px; font-weight: 600;
+    letter-spacing: 0.5px; cursor: pointer; transition: all 0.14s;
+  }
+  .top-btn:hover { background: var(--bg-3); color: #f8fafc; border-color: var(--border); }
+  .top-btn.primary {
+    background: rgba(56, 189, 248, 0.14); color: #7dd3fc;
+    border-color: rgba(56, 189, 248, 0.35);
+  }
+  .top-btn.primary:hover { background: rgba(56, 189, 248, 0.24); color: #e0f2fe; }
+  .top-btn.play-active {
+    background: rgba(34, 197, 94, 0.2); color: #4ade80;
+    border-color: rgba(34, 197, 94, 0.55);
+  }
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; margin-left: 4px;
+    font-size: 10.5px; font-weight: 700; letter-spacing: 0.8px; color: #cbd5e1;
+  }
+  .dot-green {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--green); box-shadow: 0 0 8px var(--green);
+  }
+
+  /* ── Left Vertical Icon Rail ── */
+  #rail {
+    grid-row: 2; grid-column: 1;
+    display: flex; flex-direction: column; justify-content: space-between;
+    background: #080d16;
+    border-right: 1px solid var(--border);
+    overflow-y: auto; z-index: 30;
+  }
+  .rail-tabs { display: flex; flex-direction: column; padding: 6px 0; }
+  .rail-btn {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 5px; padding: 10px 4px;
+    background: transparent; border: none; border-left: 2px solid transparent;
+    color: var(--txt-muted); cursor: pointer; text-align: center;
+    transition: all 0.14s;
+  }
+  .rail-btn svg { width: 19px; height: 19px; stroke: currentColor; fill: none; stroke-width: 1.65; }
+  .rail-btn span { font-size: 8.5px; font-weight: 700; letter-spacing: 0.5px; line-height: 1.15; }
+  .rail-btn:hover { color: var(--txt); background: rgba(255,255,255,0.03); }
+  .rail-btn.active {
+    color: #e0f2fe; background: linear-gradient(90deg, rgba(56,189,248,0.16), transparent);
+    border-left-color: var(--accent);
+  }
+  .rail-btn.active svg { stroke: var(--accent); }
+
+  .rail-status {
+    padding: 10px 7px; border-top: 1px solid var(--border);
+    background: rgba(6, 9, 15, 0.7);
+    font-family: var(--mono); font-size: 8.8px; color: var(--txt-muted);
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .rail-status-title { font-family: var(--font); font-size: 8.5px; font-weight: 700; letter-spacing: 0.6px; color: var(--txt-dim); }
+  .rail-status-run { display: flex; align-items: center; gap: 4px; color: #4ade80; font-weight: 700; margin-bottom: 2px; }
+  .rail-status b { color: var(--txt); font-weight: 600; }
+
+  /* ── Side Inspector Panel ── */
+  #inspector {
+    grid-row: 2; grid-column: 2;
+    background: var(--bg-1);
+    border-right: 1px solid var(--border);
+    display: flex; flex-direction: column;
+    overflow-y: auto; z-index: 25;
+  }
+  #inspector::-webkit-scrollbar { width: 5px; }
+  #inspector::-webkit-scrollbar-thumb { background: rgba(148,163,184,0.2); border-radius: 3px; }
+
+  .insp-header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 11px 13px; border-bottom: 1px solid var(--border);
+    font-size: 11px; font-weight: 700; letter-spacing: 0.9px; color: #f1f5f9;
+    background: rgba(17, 24, 36, 0.65); position: sticky; top: 0; z-index: 5;
+  }
+  .insp-section {
+    padding: 11px 13px; border-bottom: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .insp-sec-title {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.9px;
+    color: var(--txt-dim); text-transform: uppercase;
+  }
+
+  /* Scale Cards in Galaxy Explorer */
+  .scale-card {
+    display: flex; align-items: flex-start; gap: 10px;
+    padding: 9px 10px; border-radius: 6px;
+    border: 1px solid transparent; background: transparent;
+    cursor: pointer; text-align: left; color: var(--txt);
+    transition: all 0.14s; width: 100%;
+  }
+  .scale-card:hover { background: var(--bg-2); border-color: var(--border); }
+  .scale-card.active {
+    background: linear-gradient(90deg, rgba(37, 99, 235, 0.25), rgba(56, 189, 248, 0.08));
+    border-color: rgba(56, 189, 248, 0.45);
+  }
+  .scale-card svg { width: 18px; height: 18px; stroke: var(--txt-dim); fill: none; stroke-width: 1.6; flex-shrink: 0; margin-top: 1px; }
+  .scale-card.active svg { stroke: var(--accent); }
+  .scale-card-title { font-size: 11px; font-weight: 700; letter-spacing: 0.6px; color: #f8fafc; }
+  .scale-card-sub { font-size: 10.5px; color: var(--txt-dim); margin-top: 2px; line-height: 1.3; }
+
+  /* Form Rows */
+  .field-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .field-label { font-size: 11px; color: var(--txt-dim); white-space: nowrap; }
+  .field-input, .field-select {
+    background: var(--bg-2); color: #f1f5f9;
+    border: 1px solid var(--border); border-radius: 4px;
+    padding: 4px 7px; font-size: 11px; font-family: var(--mono);
+    width: 116px; outline: none;
+  }
+  .field-select { font-family: var(--font); cursor: pointer; }
+  .field-input:focus, .field-select:focus { border-color: var(--accent); }
+  .field-input.wide { width: 100%; }
+
+  .seed-wrap { display: flex; align-items: center; gap: 4px; width: 116px; }
+  .seed-wrap .field-input { width: 88px; font-size: 10px; }
+  .icon-sm-btn {
+    width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center;
+    background: var(--bg-3); border: 1px solid var(--border); border-radius: 4px;
+    color: var(--txt-dim); cursor: pointer; flex-shrink: 0;
+  }
+  .icon-sm-btn:hover { color: #fff; border-color: var(--accent); }
+
+  .preset-bar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+  .preset-btn {
+    padding: 5px 2px; border-radius: 4px;
+    background: var(--bg-2); border: 1px solid var(--border);
+    color: var(--txt-dim); font-size: 10px; font-weight: 700; letter-spacing: 0.4px;
+    cursor: pointer; transition: all 0.14s;
+  }
+  .preset-btn:hover { color: #fff; border-color: var(--border-hi); }
+  .preset-btn.active {
+    background: rgba(37, 99, 235, 0.32); color: #e0f2fe;
+    border-color: var(--accent);
+  }
+
+  .full-btn {
+    width: 100%; padding: 7px 10px; border-radius: 5px;
+    background: var(--bg-3); border: 1px solid var(--border);
+    color: #f1f5f9; font-size: 10.5px; font-weight: 700; letter-spacing: 0.8px;
+    cursor: pointer; transition: all 0.14s;
+  }
+  .full-btn:hover { background: var(--bg-hover); border-color: var(--border-hi); }
+  .full-btn.accent {
+    background: linear-gradient(180deg, rgba(14,165,233,0.28), rgba(37,99,235,0.28));
+    border-color: rgba(56, 189, 248, 0.55); color: #e0f2fe;
+  }
+  .full-btn.accent:hover { background: rgba(56, 189, 248, 0.36); }
+
+  .info-box {
+    background: rgba(8, 13, 22, 0.72); border: 1px solid var(--border);
+    border-radius: 5px; padding: 9px 10px;
+    display: flex; flex-direction: column; gap: 4px;
+    font-size: 11px;
+  }
+  .info-box-head { font-size: 10px; color: var(--txt-muted); }
+  .info-box-id { font-family: var(--mono); font-size: 12px; font-weight: 700; color: #f8fafc; }
+  .info-kv { display: flex; justify-content: space-between; color: var(--txt-dim); font-size: 10.8px; }
+  .info-kv b { color: #e2e8f0; font-family: var(--mono); font-weight: 600; }
+  .info-status-ok { color: #4ade80 !important; }
+
+  .list-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 6px 8px; border-radius: 5px;
+    background: rgba(17, 24, 36, 0.55); border: 1px solid var(--border);
+    cursor: pointer; transition: all 0.12s;
+  }
+  .list-item:hover { border-color: var(--border-hi); background: var(--bg-3); }
+  .list-item.active { border-color: var(--accent); background: var(--accent-dim); }
+  .list-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+  .list-main { flex: 1; min-width: 0; }
+  .list-name { font-size: 11px; font-weight: 600; color: #f1f5f9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .list-meta { font-size: 9.8px; color: var(--txt-muted); font-family: var(--mono); }
+
+  .toggle-row {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; color: var(--txt-dim); cursor: pointer;
+  }
+  .toggle-row input { accent-color: var(--accent); cursor: pointer; }
+
+  .slider-group { display: flex; flex-direction: column; gap: 3px; }
+  .slider-group input[type=range] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+
+  /* ── Main 3D Viewport ── */
+  #viewport-wrap {
+    grid-row: 2; grid-column: 3;
+    position: relative; overflow: hidden;
+    background: radial-gradient(ellipse at 50% 48%, #0b1325 0%, #050810 68%, #03050a 100%);
+  }
+  #gl-canvas { width: 100%; height: 100%; display: block; cursor: grab; }
+  #gl-canvas:active { cursor: grabbing; }
+
+  /* Top-Left View Overlay */
+  #view-hud {
+    position: absolute; top: 14px; left: 16px; pointer-events: none; z-index: 15;
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .view-kicker { font-size: 10px; font-weight: 700; letter-spacing: 1.2px; color: var(--txt-dim); }
+  .view-title { font-size: 16px; font-weight: 700; color: #f8fafc; letter-spacing: 0.2px; }
+  .view-sub { font-size: 11.5px; color: var(--txt-dim); }
+  #breadcrumbs {
+    margin-top: 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
+    pointer-events: auto;
+  }
+  .crumb-btn {
+    background: rgba(11, 16, 25, 0.78); color: #cbd5e1;
+    border: 1px solid var(--border); border-radius: 4px;
+    padding: 3px 7px; font-size: 10px; font-weight: 600; cursor: pointer;
+    backdrop-filter: blur(6px);
+  }
+  .crumb-btn:hover { border-color: var(--accent); color: #fff; }
+  .crumb-btn.current { border-color: var(--accent); color: #7dd3fc; background: rgba(56,189,248,0.14); }
+  .crumb-sep { color: var(--txt-muted); font-size: 10px; }
+
+  /* Top-Right Camera Controls */
+  #cam-hud {
+    position: absolute; top: 14px; right: 16px; z-index: 15;
+    display: flex; align-items: center; gap: 6px;
+  }
+  .cam-select {
+    background: rgba(11, 16, 25, 0.85); color: var(--txt);
+    border: 1px solid var(--border); border-radius: 5px;
+    padding: 5px 10px; font-size: 11px; outline: none; cursor: pointer;
+    backdrop-filter: blur(6px);
+  }
+  .hud-icon-btn {
+    width: 30px; height: 28px; display: inline-flex; align-items: center; justify-content: center;
+    background: rgba(11, 16, 25, 0.85); color: var(--txt-dim);
+    border: 1px solid var(--border); border-radius: 5px; cursor: pointer;
+    backdrop-filter: blur(6px);
+  }
+  .hud-icon-btn:hover, .hud-icon-btn.active { color: #7dd3fc; border-color: var(--accent); }
+
+  /* Right Floating Vertical Toolbar (FOCUS / ZOOM / PAN / ROTATE) */
+  #right-tools {
+    position: absolute; right: 16px; top: 50%; transform: translateY(-50%);
+    z-index: 15; display: flex; flex-direction: column; gap: 2px;
+    background: rgba(11, 16, 25, 0.86); border: 1px solid var(--border);
+    border-radius: 7px; padding: 4px; backdrop-filter: blur(8px);
+  }
+  .rtool-btn {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 3px; width: 46px; padding: 8px 2px;
+    background: transparent; border: 1px solid transparent; border-radius: 5px;
+    color: var(--txt-dim); cursor: pointer; transition: all 0.14s;
+  }
+  .rtool-btn svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.7; }
+  .rtool-btn span { font-size: 8.5px; font-weight: 700; letter-spacing: 0.5px; }
+  .rtool-btn:hover { color: #fff; background: var(--bg-3); }
+  .rtool-btn.active { color: #7dd3fc; background: rgba(56, 189, 248, 0.18); border-color: rgba(56,189,248,0.45); }
+
+  /* Bottom-Right 3D XYZ Axis Gizmo */
+  #axis-gizmo {
+    position: absolute; right: 12px; bottom: calc(12px + var(--vv-gap, 0px)); z-index: 15;
+    width: 60px; height: 60px;
+    background: rgba(11, 16, 25, 0.78); border: 1px solid var(--border);
+    border-radius: 7px; backdrop-filter: blur(6px);
+  }
+
+  /* Hover Tooltip in 3D Scene */
+  #hover-tip {
+    position: absolute; pointer-events: none; z-index: 20;
+    background: rgba(8, 13, 22, 0.92); border: 1px solid rgba(56,189,248,0.5);
+    border-radius: 5px; padding: 5px 9px; font-size: 11px; color: #f8fafc;
+    box-shadow: 0 6px 20px rgba(0,0,0,0.45);
+    display: none; white-space: nowrap;
+  }
+  #hover-tip .tip-sub { font-size: 9.8px; color: var(--txt-dim); font-family: var(--mono); }
+
+  /* Playable Test Mode HUD */
+  #play-hud {
+    position: static;
+    display: none; flex-direction: column; gap: 4px;
+    background: rgba(7, 15, 22, 0.9); border: 1px solid rgba(34, 197, 94, 0.55);
+    border-radius: 7px; padding: 6px 9px;
+    backdrop-filter: blur(8px);
+  }
+  #play-hud.visible { display: flex; }
+  .play-badge { font-size: 10px; font-weight: 700; letter-spacing: 0.9px; color: #4ade80; }
+  .play-keys { font-size: 9.5px; color: var(--txt-dim); }
+  .play-telemetry { font-family: var(--mono); font-size: 10.5px; color: #e2e8f0; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; }
+
+  /* Bottom Status / Legend Bar */
+  #bottom-bar {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 38px;
+    z-index: 16; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 16px;
+    background: rgba(8, 12, 20, 0.9); border-top: 1px solid var(--border);
+    backdrop-filter: blur(8px);
+  }
+  .legend-row { display: flex; align-items: center; gap: 16px; font-size: 10px; font-weight: 600; letter-spacing: 0.6px; color: var(--txt-dim); }
+  .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+  .ldot { width: 8px; height: 8px; border-radius: 50%; }
+  .bottom-right { display: flex; align-items: center; gap: 12px; }
+  .scale-bar-wrap {
+    display: flex; align-items: center; gap: 8px;
+    background: rgba(17, 24, 36, 0.85); border: 1px solid var(--border);
+    border-radius: 5px; padding: 4px 10px; font-family: var(--mono); font-size: 10.5px; color: #cbd5e1;
+  }
+  .scale-ruler {
+    width: 92px; height: 8px; border-bottom: 1.5px solid #94a3b8;
+    border-left: 1.5px solid #94a3b8; border-right: 1.5px solid #94a3b8;
+    position: relative;
+  }
+  .scale-ruler::after {
+    content: ""; position: absolute; left: 50%; bottom: 0; width: 1px; height: 5px; background: #94a3b8;
+  }
+  .reset-btn {
+    display: inline-flex; align-items: center; gap: 5px;
+    background: var(--bg-2); color: #e2e8f0;
+    border: 1px solid var(--border); border-radius: 5px;
+    padding: 5px 10px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.5px;
+    cursor: pointer;
+  }
+  .reset-btn:hover { border-color: var(--accent); color: #fff; }
+
+  /* Modals */
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(3, 6, 12, 0.78);
+    backdrop-filter: blur(5px); z-index: 100;
+    display: none; align-items: center; justify-content: center;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-card {
+    width: 520px; max-width: 94vw; max-height: 86vh; overflow-y: auto;
+    background: #0d1421; border: 1px solid rgba(56,189,248,0.35);
+    border-radius: 10px; padding: 18px 20px;
+    box-shadow: 0 24px 60px rgba(0,0,0,0.65);
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .modal-head { display: flex; align-items: center; justify-content: space-between; }
+  .modal-title { font-size: 14px; font-weight: 700; letter-spacing: 0.6px; color: #f8fafc; }
+  .modal-close {
+    background: transparent; border: none; color: var(--txt-dim);
+    font-size: 18px; cursor: pointer; padding: 2px 6px;
+  }
+  .modal-close:hover { color: #fff; }
+  .export-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .export-card {
+    background: var(--bg-2); border: 1px solid var(--border); border-radius: 6px;
+    padding: 10px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .export-card h4 { font-size: 11.5px; color: #f1f5f9; }
+  .export-card p { font-size: 10.5px; color: var(--txt-dim); line-height: 1.35; }
+  .toast {
+    position: fixed; bottom: 52px; left: 50%; transform: translateX(-50%);
+    background: #0f172a; border: 1px solid var(--accent); color: #e0f2fe;
+    padding: 7px 14px; border-radius: 6px; font-size: 11.5px; font-weight: 600;
+    z-index: 120; display: none; box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+  }
+  .toast.show { display: block; }
+
+  @media (max-width: 900px) {
+    #app { grid-template-columns: 60px 215px 1fr; }
+    .legend-row { gap: 8px; font-size: 9px; }
+  }
+
+  #boot-error {
+    position: fixed; top: 56px; left: 50%; transform: translateX(-50%);
+    z-index: 200; display: none; max-width: 90vw;
+    background: rgba(127, 29, 29, 0.95); border: 1px solid #f87171;
+    color: #fee2e2; padding: 10px 16px; border-radius: 7px;
+    font-family: var(--mono); font-size: 11px; box-shadow: 0 12px 32px rgba(0,0,0,0.6);
+  }
+  #boot-error.visible { display: block; }
+  #touch-pad {
+    position: absolute; right: 84px; bottom: calc(12px + var(--vv-gap, 0px)); z-index: 19;
+    display: none; align-items: flex-end; gap: 10px;
+  }
+  #touch-pad.visible { display: flex; }
+  .tpad-grid { display: grid; grid-template-columns: repeat(3, 36px); grid-template-rows: repeat(3, 36px); gap: 4px; }
+  .tpad-btn {
+    background: rgba(11, 16, 25, 0.85); border: 1px solid rgba(56, 189, 248, 0.45);
+    color: #e0f2fe; border-radius: 7px; font-weight: 700; font-size: 13px;
+    display: flex; align-items: center; justify-content: center; touch-action: none;
+    user-select: none; cursor: pointer;
+  }
+  .tpad-btn:active { background: rgba(56, 189, 248, 0.35); }
+  .tpad-vert { display: flex; flex-direction: column; gap: 4px; }
+  .tpad-vert .tpad-btn { width: 48px; height: 36px; font-size: 10px; }
+
+
+  /* Celestial Sky & Real-Time Orbit / Season HUD (World & Surface Tiers) */
+  /* Unified non-overlapping surface/flight HUD dock (bottom-left of viewport) */
+  #surface-hud-dock {
+    position: absolute;
+    left: 12px;
+    bottom: calc(12px + var(--vv-gap, 0px));
+    z-index: 22;
+    display: none;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    width: min(440px, calc(100% - 270px));
+    max-height: calc(100% - 96px);
+    pointer-events: none;
+  }
+  #surface-hud-dock.visible { display: flex; }
+  #surface-hud-dock > * { pointer-events: auto; }
+  #hud-action-bar {
+    display: flex; flex-wrap: nowrap; align-items: center; gap: 8px;
+    padding: 5px 6px; border-radius: 8px;
+    background: rgba(7, 13, 25, 0.86); border: 1px solid rgba(56, 189, 248, 0.35);
+    backdrop-filter: blur(8px); box-shadow: 0 6px 20px rgba(0,0,0,0.45);
+    max-width: 100%;
+  }
+  #hud-action-bar[hidden] { display: none; }
+  .hud-act-btn {
+    border: 1px solid rgba(56, 189, 248, 0.5); background: rgba(14, 165, 233, 0.22);
+    color: #e0f2fe; border-radius: 6px; padding: 6px 10px; font-size: 10.5px; font-weight: 700;
+    letter-spacing: 0.05em; cursor: pointer; white-space: nowrap;
+  }
+  .hud-act-btn:hover { background: rgba(56, 189, 248, 0.38); color: #fff; }
+  .hud-act-btn.exit { border-color: rgba(248, 113, 113, 0.55); background: rgba(127, 29, 29, 0.35); color: #fee2e2; }
+  .hud-act-btn.toggle { border-color: rgba(148, 163, 184, 0.35); background: rgba(15, 23, 42, 0.72); color: #cbd5e1; }
+  #hud-dock-panels {
+    display: flex; flex-direction: column; gap: 6px; width: 100%;
+    max-height: calc(100dvh - 190px); overflow-y: auto; overflow-x: hidden;
+  }
+  #surface-hud-dock.collapsed #hud-dock-panels { display: none; }
+  #surface-hud-dock.collapsed #play-hud.visible { display: none; }
+
+  #sky-hud {
+    position: static;
+    display: none;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 11px;
+    border-radius: 9px;
+    background: rgba(7, 13, 25, 0.80);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    backdrop-filter: blur(8px);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    font-size: 11px;
+    color: var(--txt);
+    width: 100%;
+  }
+  #sky-hud.visible { display: flex; }
+  .sky-hud-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .sky-hud-stat {
+    color: var(--txt-dim);
+    font-size: 10.5px;
+    letter-spacing: 0.03em;
+  }
+  .sky-hud-stat b {
+    color: #e0f2fe;
+    font-weight: 600;
+  }
+  .sky-pill-group {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .sky-pill {
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    background: rgba(15, 23, 42, 0.72);
+    color: #cbd5e1;
+    border-radius: 5px;
+    padding: 3px 7px;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    cursor: pointer;
+    transition: background 0.12s, border-color 0.12s, color 0.12s;
+  }
+  .sky-pill:hover {
+    border-color: rgba(56, 189, 248, 0.6);
+    color: #ffffff;
+  }
+  .sky-pill.active {
+    background: rgba(14, 165, 233, 0.28);
+    border-color: #38bdf8;
+    color: #f0f9ff;
+  }
+  /* Selector translation + universe grid dimension controls */
+  .sel-panel { margin-top: 7px; padding: 6px; border-radius: 6px; border: 1px solid rgba(56, 189, 248, 0.28); background: rgba(8, 18, 32, 0.6); }
+  .sel-head { display: flex; justify-content: space-between; align-items: center; gap: 4px; font-size: 9.5px; font-weight: 700; letter-spacing: 0.4px; color: #bae6fd; margin-bottom: 5px; }
+  .sel-state { font-size: 8.5px; padding: 1px 5px; border-radius: 8px; }
+  .sel-state.empty { background: rgba(34, 197, 94, 0.18); color: #86efac; }
+  .sel-state.occ { background: rgba(251, 191, 36, 0.16); color: #fcd34d; }
+  .sel-axes { display: flex; flex-direction: column; gap: 4px; }
+  .sel-axis { display: grid; grid-template-columns: 34px 1fr 34px; gap: 3px; align-items: center; }
+  .sel-step {
+    min-height: 28px; padding: 2px 0; border-radius: 5px; background: var(--bg-3); border: 1px solid var(--border);
+    color: #e0f2fe; font-size: 10px; font-weight: 700; cursor: pointer; touch-action: manipulation;
+  }
+  .sel-step:hover { border-color: var(--border-hi); background: var(--bg-hover); }
+  .sel-step:active { background: rgba(56, 189, 248, 0.25); }
+  .sel-axis-val { text-align: center; font-family: var(--mono); font-size: 10.5px; color: #f1f5f9; }
+  .sel-axis-val small { color: var(--txt-muted); font-size: 8.5px; }
+  .grid-controls { margin-bottom: 6px; }
+  .grid-dims { display: flex; flex-direction: column; gap: 3px; margin: 4px 0; }
+  .grid-dim { display: grid; grid-template-columns: 14px 1fr; gap: 4px; align-items: center; }
+  .grid-dim-label { font-size: 10px; font-weight: 700; color: #bae6fd; }
+  .grid-dim .sel-axis { grid-template-columns: 30px 1fr 30px; }
+  .grid-dim-input { text-align: center; min-width: 0; width: 100%; padding: 3px 2px; }
+  .grid-quick { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 4px; }
+  .grid-quick .auth-btn { font-size: 9px; padding: 6px 3px; }
+  .grid-quick #btn-grid-symmetric { grid-column: 1 / -1; }
+  .grid-quick.presets { grid-template-columns: repeat(4, 1fr); }
+  .seed-wrap.scale-wrap { width: 116px; }
+  .seed-wrap.scale-wrap .field-input { width: 56px; min-width: 0; text-align: center; padding: 3px 2px; }
+  .seed-wrap.scale-wrap .icon-sm-btn { flex: 0 0 26px; }
+  /* Tier Authoring Controls */
+  .auth-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .auth-btn {
+    padding: 6px 6px; border-radius: 5px; background: var(--bg-3); border: 1px solid var(--border);
+    color: #f1f5f9; font-size: 10px; font-weight: 700; letter-spacing: 0.4px; cursor: pointer; text-align: center;
+  }
+  .auth-btn:hover { background: var(--bg-hover); border-color: var(--border-hi); }
+  .auth-btn.add { border-color: rgba(56, 189, 248, 0.45); color: #bae6fd; }
+  .auth-btn.hab { border-color: rgba(34, 197, 94, 0.5); color: #86efac; }
+  .auth-btn.hab.on { background: rgba(34, 197, 94, 0.25); color: #dcfce7; }
+  .auth-btn.wide { grid-column: 1 / -1; }
+  .auth-note { font-size: 9.5px; color: var(--txt-muted); line-height: 1.35; }
+  .auth-body-list { display: flex; flex-direction: column; gap: 2px; max-height: 190px; overflow-y: auto; }
+  .auth-body {
+    display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 4px; cursor: pointer;
+    border: 1px solid transparent; font-size: 10.5px; color: #e2e8f0;
+  }
+  .auth-body:hover { background: var(--bg-3); }
+  .auth-body.active { border-color: rgba(56, 189, 248, 0.55); background: rgba(56, 189, 248, 0.12); }
+  .auth-body.moon { padding-left: 18px; color: #cbd5e1; }
+  .auth-tag { margin-left: auto; font-size: 9px; color: #86efac; font-weight: 700; }
+  @media (max-height: 700px) {
+    #hud-dock-panels { max-height: calc(100dvh - 170px); }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <!-- Top Header Bar -->
+  <header id="topbar">
+    <div class="brand-wrap">
+      <img class="brand-logo" src="/icons/visible-universe-engine-vue.svg" alt="VUE">
+      <div class="brand-titles">
+        <span class="brand-name">VISIBLE UNIVERSE ENGINE</span>
+        <span class="brand-sub">WORLD MAP CREATOR</span>
+      </div>
+      <div class="project-select-wrap">
+        <select id="project-select" class="project-select" title="Active Project">
+          <option value="Default Universe">Project: Default Universe</option>
+          <option value="Deep Web Frontier">Project: Deep Web Frontier</option>
+          <option value="New Custom Project">+ New Project...</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="top-actions">
+      <button class="top-btn" id="btn-save" title="Save project (.vue.json + localStorage)">SAVE</button>
+      <button class="top-btn" id="btn-load" title="Load project (.vue.json)">LOAD</button>
+      <input type="file" id="file-load-input" accept=".json,.vue.json" style="display:none">
+      <button class="top-btn primary" id="btn-walk-fp" title="Land on focused world in 6'1&quot; (1.854 m) First-Person Surface Mode">WALK 6'1"</button>
+      <button class="top-btn primary" id="btn-play" title="Toggle Seamless Free-Fly Mode (Surface -> Space -> Galaxies; excluded from export)">FREE-FLY</button>
+      <button class="top-btn primary" id="btn-export" title="Export clean universe (.vue.json, .usda, .glb, importers)">EXPORT</button>
+      <button class="top-btn" id="btn-settings">SETTINGS</button>
+      <button class="top-btn" id="btn-docs">DOCS</button>
+      <button class="top-btn" id="btn-help">HELP</button>
+      <span class="status-pill"><span class="dot-green"></span><span id="top-status-txt">READY</span></span>
+    </div>
+  </header>
+
+  <!-- Left Vertical Icon Rail -->
+  <nav id="rail" aria-label="Engine Modules">
+    <div class="rail-tabs">
+      <button class="rail-btn active" data-tab="explorer">
+        <svg viewBox="0 0 24 24"><path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/><path d="M3 7l9 5 9-5M12 12v10"/></svg>
+        <span>GALAXY<br>EXPLORER</span>
+      </button>
+      <button class="rail-btn" data-tab="systems">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><ellipse cx="12" cy="12" rx="9.5" ry="4" transform="rotate(-24 12 12)"/><ellipse cx="12" cy="12" rx="9.5" ry="4" transform="rotate(28 12 12)"/></svg>
+        <span>SOLAR<br>SYSTEMS</span>
+      </button>
+      <button class="rail-btn" data-tab="objects">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4.5 9.5c4.5 2 10.5 2 15 0M4.5 14.5c4.5-2 10.5-2 15 0"/></svg>
+        <span>OBJECTS</span>
+      </button>
+      <button class="rail-btn" data-tab="procedural">
+        <svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.2 7.2L15.8 7.2M7.3 8.2L10.8 15.8M16.7 8.2L13.2 15.8"/></svg>
+        <span>PROCEDURAL</span>
+      </button>
+      <button class="rail-btn" data-tab="lod">
+        <svg viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 12l9 5 9-5M3 16.5l9 5 9-5"/></svg>
+        <span>LOD SYSTEM</span>
+      </button>
+      <button class="rail-btn" data-tab="simulation">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 8l6 4-6 4V8z"/></svg>
+        <span>SIMULATION</span>
+      </button>
+      <button class="rail-btn" data-tab="tools">
+        <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 15l3 3 3-3M12 12v6"/></svg>
+        <span>TOOLS</span>
+      </button>
+      <button class="rail-btn" data-tab="preferences">
+        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg>
+        <span>PREFERENCES</span>
+      </button>
+    </div>
+
+    <div class="rail-status">
+      <div class="rail-status-title">ENGINE STATUS</div>
+      <div class="rail-status-run"><span class="dot-green" style="width:6px;height:6px"></span>RUNNING</div>
+      <div>FPS: <b id="stat-fps">60</b></div>
+      <div>MEM: <b id="stat-mem">48 MB</b></div>
+      <div>SEED: <b id="stat-seed">VU-7G4K</b></div>
+    </div>
+  </nav>
+
+  <!-- Attached Side Inspector Panel -->
+  <aside id="inspector" aria-label="Inspector Panel"></aside>
+
+  <!-- Main Continuous 3D Viewport -->
+  <main id="viewport-wrap">
+    <canvas id="gl-canvas"></canvas>
+
+    <!-- Top-Left View Info + Breadcrumbs -->
+    <div id="view-hud">
+      <div class="view-kicker" id="hud-kicker">VIEW: OVERVIEW</div>
+      <div class="view-title" id="hud-title">Galaxy Cluster (All)</div>
+      <div class="view-sub" id="hud-sub">Volumetric Universe</div>
+      <div id="breadcrumbs"></div>
+    </div>
+
+    <!-- Top-Right Camera & Viewport Toggles -->
+    <div id="cam-hud">
+      <select id="cam-mode" class="cam-select" title="Camera Projection / View">
+        <option value="perspective">Perspective</option>
+        <option value="top">Top View</option>
+        <option value="side">Side View</option>
+        <option value="iso">Isometric</option>
+      </select>
+      <button class="hud-icon-btn active" id="btn-toggle-grid" title="Toggle Volumetric Cubic Grid">
+        <svg viewBox="0 0 24 24" width="15" height="15" stroke="currentColor" fill="none" stroke-width="1.8"><path d="M3 3h18v18H3zM9 3v18M15 3v18M3 9h18M3 15h18"/></svg>
+      </button>
+      <button class="hud-icon-btn" id="btn-toggle-wire" title="Toggle LOD Wireframe Overlay">
+        <svg viewBox="0 0 24 24" width="15" height="15" stroke="currentColor" fill="none" stroke-width="1.8"><polygon points="12 2 22 8 22 16 12 22 2 16 2 8 12 2"/><line x1="12" y1="22" x2="12" y2="12"/><line x1="22" y1="8" x2="12" y2="12"/><line x1="2" y1="8" x2="12" y2="12"/></svg>
+      </button>
+      <button class="hud-icon-btn active" id="btn-toggle-dust" title="Toggle Interstellar Dust & Nebulae">
+        <svg viewBox="0 0 24 24" width="15" height="15" stroke="currentColor" fill="none" stroke-width="1.8"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg>
+      </button>
+    </div>
+
+    <!-- Right Vertical Floating Viewport Tools -->
+    <div id="right-tools">
+      <button class="rtool-btn active" data-tool="focus" title="Focus / Select Volumetric Unit">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+        <span>FOCUS</span>
+      </button>
+      <button class="rtool-btn" data-tool="zoom" title="Zoom In / Fly Closer">
+        <svg viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+        <span>ZOOM</span>
+      </button>
+      <button class="rtool-btn" data-tool="pan" title="Pan Camera">
+        <svg viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3"/></svg>
+        <span>PAN</span>
+      </button>
+      <button class="rtool-btn" data-tool="rotate" title="Auto-Rotate Orbit">
+        <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        <span>ROTATE</span>
+      </button>
+    </div>
+
+    <!-- Bottom-Right 3D XYZ Axis Gizmo -->
+    <canvas id="axis-gizmo" width="136" height="136"></canvas>
+
+    <!-- 3D Hover Tooltip -->
+    <div id="hover-tip"></div>
+
+    <!-- Mobile / Tablet Touch Controls for First-Person & Free-Fly -->
+    <div id="touch-pad" aria-label="Touch Movement Controls">
+      <div class="tpad-grid">
+        <div></div><button class="tpad-btn" data-key="KeyW">▲</button><div></div>
+        <button class="tpad-btn" data-key="KeyA">◀</button><button class="tpad-btn" data-key="KeyS">▼</button><button class="tpad-btn" data-key="KeyD">▶</button>
+      </div>
+      <div class="tpad-vert">
+        <button class="tpad-btn" data-key="Space">UP</button>
+        <button class="tpad-btn" data-key="ShiftLeft">DOWN</button>
+      </div>
+    </div>
+
+    <!-- Unified Surface / Flight HUD Dock (action bar + first-person HUD + sky HUD, never overlapping) -->
+    <div id="surface-hud-dock" aria-label="Surface and Flight HUD">
+    <div id="hud-action-bar">
+      <button class="hud-act-btn" id="btn-toggle-fp-fly">LIFT OFF (FREE-FLY)</button>
+      <button class="hud-act-btn exit" id="btn-exit-play">EXIT</button>
+      <button class="hud-act-btn toggle" id="btn-hud-dock-toggle" aria-expanded="true" title="Show / hide flight telemetry &amp; sky controls">SKY &amp; TARGETS ▾</button>
+    </div>
+    <div id="hud-dock-panels">
+    <!-- Playable Build / Test Mode HUD -->
+    <div id="play-hud">
+      <div class="play-badge" id="play-mode-badge">● FREE-FLY / FIRST-PERSON (EXCLUDED FROM EXPORT)</div>
+      <div class="play-keys">WASD/Arrows: Move · Space/Shift: Up/Down · Drag: Look · Gamepad Ready</div>
+      <div class="play-telemetry">
+        <div>SPEED: <b id="play-speed-val">1.5×</b></div>
+        <div>ALTITUDE: <b id="play-alt-val">1.85 m</b></div>
+        <div>GRAVITY: <b id="play-grav-val">9.81 m/s²</b></div>
+        <div>PRESSURE: <b id="play-pres-val">1.00 atm</b></div>
+        <div>LOD TIER: <b id="play-lod-val">3 (Medium)</b></div>
+        <div>GAMEPAD: <b id="play-pad-val">NONE</b></div>
+      </div>
+      <div class="slider-group">
+        <input type="range" id="play-speed-slider" min="0.2" max="10" step="0.2" value="1.5">
+      </div>
+    </div>
+
+    <!-- Celestial Sky, Real-Time Orbits & Seasons HUD (World & Surface) -->
+    <div id="sky-hud" aria-label="Celestial Sky and Time Controls">
+      <div class="sky-hud-row">
+        <span class="sky-hud-stat">LOCAL TIME: <b id="sky-time-val">11:12 · DAY</b></span>
+        <span class="sky-hud-stat">SEASON: <b id="sky-season-val">Summer (23.4°)</b></span>
+        <span class="sky-hud-stat">SKY: <b id="sky-bodies-val">1★ · 0☾ · 0●</b></span>
+      </div>
+      <div class="sky-hud-row">
+        <div class="sky-pill-group" role="group" aria-label="Simulation Time Rate">
+          <button class="sky-pill" data-sim-rate="0" title="Pause orbital & rotation clock">PAUSE</button>
+          <button class="sky-pill active" data-sim-rate="1" title="1x Real-Time">1×</button>
+          <button class="sky-pill" data-sim-rate="60" title="60x (1 min/sec)">60×</button>
+          <button class="sky-pill" data-sim-rate="600" title="600x (10 min/sec)">600×</button>
+          <button class="sky-pill" data-sim-rate="3600" title="3600x (1 hr/sec)">3600×</button>
+        </div>
+        <div class="sky-pill-group" role="group" aria-label="Jump Time of Day">
+          <button class="sky-pill" data-day-phase="dawn">DAWN</button>
+          <button class="sky-pill" data-day-phase="day">DAY</button>
+          <button class="sky-pill" data-day-phase="sunset">SUNSET</button>
+          <button class="sky-pill" data-day-phase="night">NIGHT</button>
+        </div>
+      </div>
+      <div class="sky-hud-row" id="sky-nav-row">
+        <span class="sky-hud-stat">TARGET:</span>
+        <select id="sky-target-select" class="sky-pill" style="max-width:165px" title="Choose any planet or moon in this star system"></select>
+        <button class="sky-pill" id="btn-sky-flyto" title="Autopilot smoothly through continuous space to selected body">FLY TO</button>
+        <button class="sky-pill" id="btn-sky-land" title="Land at 6'1&quot; (1.854 m) on active or selected body">LAND 6'1"</button>
+      </div>
+    </div>
+
+        </div>
+    </div>
+
+<!-- Bottom Legend & Scale Bar -->
+    <footer id="bottom-bar">
+      <div class="legend-row">
+        <span>LEGEND</span>
+        <span class="legend-item"><span class="ldot" style="background:#38bdf8"></span>GALAXY CLUSTER</span>
+        <span class="legend-item"><span class="ldot" style="background:#818cf8"></span>GALAXY FILAMENT</span>
+        <span class="legend-item"><span class="ldot" style="background:#a855f7"></span>VOID REGION</span>
+        <span class="legend-item"><span class="ldot" style="background:#f59e0b"></span>SELECTED CELL</span>
+      </div>
+      <div class="bottom-right">
+        <div class="scale-bar-wrap">
+          <span id="scale-label">1 Gly</span>
+          <div class="scale-ruler"></div>
+        </div>
+        <button class="reset-btn" id="btn-reset-view">↻ RESET VIEW</button>
+      </div>
+    </footer>
+  </main>
+</div>
+
+<!-- Export Modal -->
+<div class="modal-backdrop" id="modal-export">
+  <div class="modal-card">
+    <div class="modal-head">
+      <span class="modal-title">EXPORT CLEAN VISIBLE UNIVERSE</span>
+      <button class="modal-close" data-close="modal-export">&times;</button>
+    </div>
+    <p style="color:var(--txt-dim);line-height:1.45">
+      All exports are 100% standalone and strip playable test-mode craft/props automatically.
+      Take your procedurally generated universe into Unreal Engine 5, Unity, Blender, or Godot.
+    </p>
+    <div class="export-grid">
+      <div class="export-card">
+        <h4>Universe Manifest (.vue.json)</h4>
+        <p>Seeds, global LOD/tessellation rules, custom names, physics, atmosphere, and full hierarchy.</p>
+        <button class="full-btn accent" id="exp-json">DOWNLOAD .VUE.JSON</button>
+      </div>
+      <div class="export-card">
+        <h4>OpenUSD Scene (.usda)</h4>
+        <p>Universal scene hierarchy for Unreal Engine, Unity, Blender, and Godot USD pipelines.</p>
+        <button class="full-btn accent" id="exp-usda">DOWNLOAD .USDA</button>
+      </div>
+      <div class="export-card">
+        <h4>Procedural World Mesh (.glb)</h4>
+        <p>Binary glTF 2.0 PBR mesh of the focused planet/world with heightfield &amp; strict sea-level basin.</p>
+        <button class="full-btn accent" id="exp-glb">DOWNLOAD .GLB</button>
+      </div>
+      <div class="export-card">
+        <h4>Complete Engine Bundle (.zip)</h4>
+        <p>Manifest + OpenUSD + GLB + Unreal/Unity/Blender/Godot starter importer scripts.</p>
+        <button class="full-btn accent" id="exp-zip">DOWNLOAD FULL .ZIP</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Docs / Help Modal -->
+<div class="modal-backdrop" id="modal-docs">
+  <div class="modal-card">
+    <div class="modal-head">
+      <span class="modal-title">VISIBLE UNIVERSE ENGINE — ARCHITECTURE &amp; CONTROLS</span>
+      <button class="modal-close" data-close="modal-docs">&times;</button>
+    </div>
+    <div style="color:var(--txt-dim);line-height:1.55;display:flex;flex-direction:column;gap:8px;font-size:11.5px">
+      <p><b style="color:#f8fafc">5-Tier Continuous Volumetric LOD:</b> Click any volumetric cube cell, galaxy, star system, or planet to inspect it, rename it, or double-click / click <b>Quick Travel</b> to smoothly fly in. The single continuous 3D viewport automatically transitions LOD &amp; tessellation without page reloads.</p>
+      <p><b style="color:#f8fafc">Global Function &amp; Variable Framework:</b> Shared pure-ES core modules under <code>/engine/visible-universe/</code> drive deterministic seeding, Radical Circumference arc metrics, Auto-LOD, Auto-Tessellation, atmosphere/fluid/physics parameters, and procedural plugins.</p>
+      <p><b style="color:#f8fafc">Playable Test Mode:</b> Toggle <b>PLAY MODE</b> in the top bar to spawn a temporary explorer craft (WASD + Space/Shift) to verify scale, gravity, and atmosphere. Test props are automatically stripped from all exports.</p>
+      <p><b style="color:#f8fafc">Shortcuts:</b> Drag to orbit · Right-drag to pan · Scroll to zoom · Double-click object to Fly In · <code>R</code> to Reset View · <code>Esc</code> to zoom up one tier.</p>
+    </div>
+  </div>
+</div>
+
+<div id="boot-error"></div>
+<div class="toast" id="toast"></div>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+<script>
+window.addEventListener("error", function(e) {
+  var b = document.getElementById("boot-error");
+  if (b) { b.textContent = "Visible Universe Engine error: " + (e.message || e); b.classList.add("visible"); }
+});
+window.addEventListener("unhandledrejection", function(e) {
+  var b = document.getElementById("boot-error");
+  if (b) { b.textContent = "Visible Universe Engine error: " + (e.reason && e.reason.message ? e.reason.message : e.reason); b.classList.add("visible"); }
+});
+</script>
+<script src="https://unpkg.com/jszip@3.10.1/dist/jszip.min.js"></script>
+<script type="module" src="./visible-universe-engine-app.js"></script>
+</body>
+</html>
