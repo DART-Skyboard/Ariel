@@ -38,7 +38,7 @@ controls.enableDamping = true; controls.dampingFactor = 0.08; controls.maxDistan
 /* ---------------- particles ---------------- */
 const VS = `attribute vec3 color; attribute float size; uniform float uTime, uPx; varying vec3 vC; varying float vA;
 void main(){ vec4 mv = modelViewMatrix * vec4(position,1.); float tw = .82 + .18*sin(uTime*2.1 + position.x*3.7 + position.z*2.3);
- vC = color; vA = tw; gl_PointSize = size * uPx * (60. / max(.5, -mv.z)); gl_Position = projectionMatrix * mv; }`;
+ vC = color; vA = tw; gl_PointSize = min(size * uPx * (60. / max(.5, -mv.z)), 22. * uPx); gl_Position = projectionMatrix * mv; }`;
 const FS = `varying vec3 vC; varying float vA; void main(){ vec2 p = gl_PointCoord - .5; float d = length(p); if (d > .5) discard;
  float a = smoothstep(.5, .0, d); a = a*a*.85 + smoothstep(.16,.0,d)*.6; gl_FragColor = vec4(vC * vA, a); }`;
 const uniforms = { uTime: { value: 0 }, uPx: { value: 1 } };
