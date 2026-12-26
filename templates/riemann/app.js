@@ -295,8 +295,8 @@ function staircaseView(off) {
       const g0 = gam(moved - 1);
       for (let i = 0; i <= 500; i++) {
         const x = 1 + (X - 1) * i / 500, a = 2 * Math.sqrt(x) / Math.hypot(0.5, g0), b = 2 * Math.pow(x, beta) / Math.hypot(beta, g0);
-        axis.add(sx(x), sy(a), -0.3, ...C.cyan, 0.9); axis.add(sx(x), sy(-a), -0.3, ...C.cyan, 0.9);
-        if (beta > 0.501) { axis.add(sx(x), sy(b), -0.3, ...C.coral, 1.1); axis.add(sx(x), sy(-b), -0.3, ...C.coral, 1.1); }
+        axis.add(sx(x), sy(a), 0, ...C.cyan, 0.9); axis.add(sx(x), sy(-a), 0, ...C.cyan, 0.9);
+        if (beta > 0.501) { axis.add(sx(x), sy(b), 0, ...C.coral, 1.1); axis.add(sx(x), sy(-b), 0, ...C.coral, 1.1); }
       }
       envH = 2 * Math.sqrt(X) / Math.hypot(0.5, g0); envB = 2 * Math.pow(X, beta) / Math.hypot(beta, g0);
     }
@@ -327,7 +327,7 @@ function staircaseView(off) {
   }
   let lastAt = null;
   return {
-    G: G3, cam: off ? { p: [3, 2.5, 15], t: [0, 0, -3] } : { p: [-6, 3, 14], t: [0, -1.5, -4] },
+    G: G3, cam: off ? { p: [1.5, 1.2, 16], t: [0, 0, -4] } : { p: [-6, 3, 14], t: [0, -1.5, -4] },
     enter() {
       const defs = [];
       if (off) {
