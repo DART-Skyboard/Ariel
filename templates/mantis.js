@@ -131,19 +131,19 @@ var misses=0,hy=0,hp=0,hr=0,thy=0,thp=0,thr=0,headT=1,ptr=null,cardOn=false,card
 var PICK='img,button,.hp-app-card,[class*="card"],[class*="panel"],[class*="tile"],[class*="btn"],[class*="button"],a[class],figure,video,canvas,input,select,textarea,h1,h2';
 function visibleTop(el){
   var r=el.getBoundingClientRect();
-  if(r.width<70||r.height<18||r.width>innerWidth*.98&&r.height>innerHeight*.7)return null;
+  if(r.width<34||r.height<16||r.width>innerWidth*.98&&r.height>innerHeight*.7)return null;
   if(r.top<70||r.top>innerHeight-30||r.left>innerWidth-40||r.right<40)return null;
   var cs=getComputedStyle(el);if(cs.visibility==='hidden'||+cs.opacity<.2)return null;
-  var mx=Math.max(r.left+30,40),Mx=Math.min(r.right-30,innerWidth-40);if(Mx-mx<10)return null;
+  var pad=Math.min(30,r.width*.3),mx=Math.max(r.left+pad,30),Mx=Math.min(r.right-pad,innerWidth-30);if(Mx-mx<4)return null;
   var px=mx+Math.random()*(Mx-mx),st=document.elementsFromPoint(px,r.top+3),ok=false;
   for(var i=0;i<st.length&&i<12;i++){var e=st[i];if(root.contains(e))continue;if(e===el||el.contains(e)){ok=true;break}}
-  if(!ok)return null;
+  if(!ok&&st.length&&getComputedStyle(el).pointerEvents!=='none'&&!st.some(function(e){return e.contains(el)}))return null;
   return {el:el,x:px,y:r.top,ox:px-r.left};
 }
 function okBox(el){
   if(!el||el===document.body||el===document.documentElement||root.contains(el))return false;
   var r=el.getBoundingClientRect();
-  return r.width>=60&&r.width<=innerWidth*.96&&r.height>=18&&r.height<innerHeight*.85&&r.top>=70&&r.top<=innerHeight-40;
+  return r.width>=Math.max(34,innerWidth*.05)&&r.width<=innerWidth*.96&&r.height>=16&&r.height<innerHeight*.85&&r.top>=70&&r.top<=innerHeight-40&&r.right>20&&r.left<innerWidth-20;
 }
 // Candidates come from what is actually under random points on screen (any element with a visible top edge),
 // plus the usual suspects (cards, buttons, images), so it finds perches on any page.
@@ -153,6 +153,8 @@ function choose(far){
     var stk=document.elementsFromPoint(20+Math.random()*(innerWidth-40),80+Math.random()*(innerHeight-120));
     for(var q=0;q<stk.length&&q<10;q++){el=stk[q];for(var k=0;el&&k<4;k++,el=el.parentElement){if(okBox(el)&&!seen.has(el)){seen.add(el);cands.push(el);break}}}
   }
+  var any=document.body.getElementsByTagName('*');
+  for(i=0;i<160&&any.length;i++){el=any[Math.floor(Math.random()*any.length)];if(!seen.has(el)&&okBox(el)){seen.add(el);cands.push(el)}}
   var all=document.querySelectorAll(PICK);
   for(i=0;i<40&&all.length;i++){el=all[Math.floor(Math.random()*all.length)];if(!seen.has(el)&&okBox(el)){seen.add(el);cands.push(el)}}
   var best=null,bs=-1e9;
@@ -260,16 +262,17 @@ function frame(now){
   gl.uniform1fv(U.uLeg,new Float32Array([-1.1*lu+lg*.3,-1.1*lu+lg*.3,lg-s.crouch*.15,lg-s.crouch*.15,lg*.9+s.crouch*.12,lg*.9+s.crouch*.12]));
   gl.uniform1f(U.uAbd,abd);gl.uniform2f(U.uAnt,Math.sin(t*3.1)*.12+(s.fast?-.05:0),Math.cos(t*2.3)*.06-(s.fast?.25:0));
   gl.drawArrays(gl.POINTS,0,N);
+  if(DBG&&(cnt%30)===1){var e=gl.getError(),px=new Uint8Array(4),hitc=0,mx=0;for(var gy=0;gy<20;gy++)for(var gx=0;gx<20;gx++){gl.readPixels(Math.floor(cv.width*(gx+.5)/20),Math.floor(cv.height*(gy+.5)/20),1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);if(px[3]>8)hitc++;if(px[3]>mx)mx=px[3];}dbgDraw='glErr '+e+'  lit '+hitc+'/400  maxA '+mx+'  canvas '+cv.width+'x'+cv.height+' css '+cv.style.width;}
   if(raw<200){acc+=raw;if(++slow>=60){if(acc/slow>28&&N>6000)N=Math.max(6000,N*.75|0);acc=slow=0;}}
   kick();
 }
 function kick(){if(!run&&!dead)run=requestAnimationFrame(frame)}
-var dbgLog=[];function note(m){if(!DBG)return;dbgLog.push(m);if(dbgLog.length>4)dbgLog.shift();}
+var dbgLog=[],dbgDraw='';function note(m){if(!DBG)return;dbgLog.push(m);if(dbgLog.length>4)dbgLog.shift();}
 if(DBG){dbg=document.createElement('div');dbg.id='rd-mantis-dbg';dbg.textContent='mantis: starting';(document.body||document.documentElement).appendChild(dbg);
   ['warn','error'].forEach(function(k){var o=console[k];console[k]=function(){var a=[].map.call(arguments,String).join(' ');if(/mantis/i.test(a))note(a);o.apply(console,arguments)}});
   setInterval(function(){var w=WAIT?document.querySelector(WAIT):null;dbg.textContent='mantis '+(dead?'DEAD ':'')+mode+'  at '+Math.round(x)+','+Math.round(y)+'  pts '+N+'  shown '+(root.isConnected&&root.style.display!=='none')+
     '\nwait-for '+(WAIT||'-')+': '+(w?getComputedStyle(w).display:'n/a')+'  blocked '+blocked()+'  perch '+(perch?perch.el.tagName.toLowerCase()+'.'+String(perch.el.className).split(' ')[0]:'none')+
-    '\nview '+innerWidth+'x'+innerHeight+'  dpr '+(devicePixelRatio||1)+'  gl '+(gl&&!gl.isContextLost()?'ok':'LOST')+(dbgLog.length?'\n'+dbgLog.join('\n'):'')},500);}
+    '\nview '+innerWidth+'x'+innerHeight+'  dpr '+(devicePixelRatio||1)+'  gl '+(gl&&!gl.isContextLost()?'ok':'LOST')+'\n'+dbgDraw+'\n'+(gl.getParameter(gl.VERSION)||'')+(dbgLog.length?'\n'+dbgLog.join('\n'):'')},500);}
 window.__rdMantisState=function(){return {mode:mode,x:Math.round(x),y:Math.round(y),points:N,perch:perch?perch.el.tagName.toLowerCase()+(perch.el.className&&typeof perch.el.className==='string'?'.'+perch.el.className.split(' ')[0]:''):'none'}};
 function place(){var b=S*.36;hit.style.cssText='left:'+(-b*.7)+'px;top:'+(-S*.6)+'px;width:'+(b*1.4)+'px;height:'+(S*.6)+'px'}
 place();
