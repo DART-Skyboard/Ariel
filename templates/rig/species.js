@@ -152,12 +152,14 @@ function buildParticles(sp,sk,N,seed){
 /* colours: region + gradient + mottle -> rgb */
 function hex(h){h=(h||'#888888').replace('#','');return[parseInt(h.slice(0,2),16)/255,parseInt(h.slice(2,4),16)/255,parseInt(h.slice(4,6),16)/255];}
 function colorize(cl,pal,out,opt){
-  opt=opt||{};const base=hex(pal.base),tip=hex(pal.tip),spot=hex(pal.spot),acc=hex(pal.accent),eye=hex(pal.eye);
+  opt=opt||{};const base=hex(pal.base),tip=hex(pal.tip),tip2=pal.tip2?hex(pal.tip2):null,spot=hex(pal.spot),acc=hex(pal.accent),eye=hex(pal.eye);
   const gradAmt=opt.grad==null?1:opt.grad,dens=opt.mottle==null?.5:opt.mottle;
   const thr=1-dens*.55;
   for(let i=0;i<cl.N;i++){
     const g=clamp(cl.GRAD[i]*gradAmt,0,1),reg=cl.REG[i],jit=.94+cl.SEED[i]*.12;
-    let r=lerp(base[0],tip[0],g),gg=lerp(base[1],tip[1],g),b=lerp(base[2],tip[2],g);
+    let r,gg,b;
+    if(tip2&&g>.62){const k=(g-.62)/.38;r=lerp(tip[0],tip2[0],k);gg=lerp(tip[1],tip2[1],k);b=lerp(tip[2],tip2[2],k);}
+    else{const k=tip2?g/.62:g;r=lerp(base[0],tip[0],k);gg=lerp(base[1],tip[1],k);b=lerp(base[2],tip[2],k);}
     const m=smooth(thr-.04,thr+.05,cl.MOT[i])*(reg===REG.BODY||reg===REG.LIMB||reg===REG.WING?1:0);
     r=lerp(r,spot[0],m*.85);gg=lerp(gg,spot[1],m*.85);b=lerp(b,spot[2],m*.85);
     if(reg===REG.ACCENT||reg===REG.SPECK){const k=reg===REG.SPECK?.8:1;r=lerp(r,acc[0],k);gg=lerp(gg,acc[1],k);b=lerp(b,acc[2],k);}
@@ -343,8 +345,8 @@ function abdDirs(o){
 }
 const LEG_R=[.045,.045,.042,.04,.038,.032,.026,.024,.02,.014];
 const RAP_R=[.05,.05,.05,.046,.056,.062,.058,.046,.034,.022];
-const ANT_R=[.016,.014,.013,.012,.011,.01,.009,.008,.007,.006];
-const ABD_R=[.17,.22,.26,.28,.28,.26,.22,.17,.11,.05];
+const ANT_R=[.022,.02,.018,.017,.016,.015,.014,.013,.012,.011];
+const ABD_R=[.18,.25,.3,.33,.34,.32,.28,.22,.14,.06];
 const MANTIS={
   key:'mantis',label:'Orchid mantis',limb:'Limb',seed:23,mottleFreq:3.1,exprBones:['eye','inf'],
   core:[{name:'root',parent:-1,pos:[0,0,0]},{name:'thorax',parent:0,pos:[0,1.25,0]},{name:'prothorax',parent:1,pos:PRO_O},{name:'head',parent:2,pos:[0,2.53,1.4]}],
@@ -364,10 +366,10 @@ const MANTIS={
   cam:{pos:[6.4,3.4,6.2],target:[0,1.55,.2]},
   expr:{eye:['Body lift',.8],ex:['Head turn',0],ey:['Head tilt',0],inf:['Wings',0],cp:['Glow pulse',0]},
   palettes:{
-    'Orchid pink':{base:'#fff3f9',tip:'#ff87c8',spot:'#ffc3e2',accent:'#ff5cae',eye:'#ffb3dc',glow:'#ff5fae'},
-    'Blue orchid':{base:'#eef5ff',tip:'#6aa6ff',spot:'#a9c9ff',accent:'#3f7dff',eye:'#b8d8ff',glow:'#4f94ff'},
-    'Garden green':{base:'#9fcf3e',tip:'#cfe878',spot:'#6f962c',accent:'#e4f59a',eye:'#bcd86a',glow:'#5f9a2a'},
-    'Spiny flower':{base:'#fbf6ef',tip:'#9fd9d0',spot:'#e4a0b8',accent:'#e9618d',eye:'#a6e2da',glow:'#e9618d'},
+    'Orchid pink':{base:'#fff6fb',tip:'#ff5cb4',tip2:'#b65cff',spot:'#ffc6e6',accent:'#ff2e93',eye:'#ff8cc8',glow:'#ff4fae'},
+    'Blue orchid':{base:'#f2f7ff',tip:'#4f8dff',tip2:'#8a5cff',spot:'#9cc2ff',accent:'#2f6bff',eye:'#9fd0ff',glow:'#4f8dff'},
+    'Garden green':{base:'#8fd13a',tip:'#c9ef5a',tip2:'#f2e45a',spot:'#5f9a26',accent:'#e9ff8a',eye:'#c8e86a',glow:'#5f9a2a'},
+    'Spiny flower':{base:'#fbf6ef',tip:'#6fd8c8',tip2:'#ff6f9f',spot:'#e4a0b8',accent:'#e9417d',eye:'#7fe2d6',glow:'#e9618d'},
     'Dead leaf':{base:'#a8673a',tip:'#d39b5f',spot:'#5b3218',accent:'#e6c08a',eye:'#c99a5a',glow:'#6a3a18'}
   },
   palette:'Orchid pink',
@@ -426,26 +428,29 @@ const MANTIS={
       }});
     });
     // antennae
-    [6,7].forEach(t=>parts.push({w:.18,fn:n=>A.tube(t,n,{r:rT(ANT_R),grad:s=>.3+.6*s,size:.6})}));
+    [6,7].forEach(t=>parts.push({w:.5,fn:n=>A.tube(t,n,{r:rT(ANT_R),grad:s=>.3+.72*s,size:.85})}));
     // abdomen, broad and segmented
-    parts.push({w:3.2,fn:n=>A.tube(8,n,{r:rT(ABD_R),flat:.6,ring:s=>1+.06*Math.cos(TAU*s*9),grad:s=>.12+.55*s,
+    parts.push({w:3.2,fn:n=>A.tube(8,n,{r:rT(ABD_R),flat:.55,ring:s=>1+.06*Math.cos(TAU*s*9),grad:s=>.12+.86*s*s,
       region:(s,th)=>Math.sin(th)<-.2&&Math.cos(TAU*s*9)>.82?REG.ACCENT:REG.BODY})});
     // wings, folded over the abdomen: leathery forewings with veins, broad hindwings below them
-    const wing=(name,s,hinge,F,L,W,dy,region,veins,w)=>parts.push({w,fn:n=>{
+    // wings folded over the abdomen like leaves or petals: a midrib, side veins running out to the edge
+    const wing=(name,s,hinge,F,L,W,dy,mid,w)=>parts.push({w,fn:n=>{
       const b=X[name],H=V(...hinge),f=V(...F).normalize();
       let lt=new THREE.Vector3().crossVectors(f,Y).normalize();if(lt.x*s<0)lt.negate();
       const up=new THREE.Vector3().crossVectors(lt,f).normalize();const upN=up.y<0?up.negate():up;
       for(let i=0;i<n;i++){
-        const u=rand(),v=lerp(-.18,1,rand());
-        const wu=W*Math.pow(Math.sin(Math.PI*clamp(u*.97+.03,0,1)),.55)*(1-.22*u);
-        const p=H.clone().addScaledVector(f,u*L).addScaledVector(lt,v*wu).addScaledVector(upN,-.1*v*v*wu/W+dy);
-        const vein=veins.some(x=>Math.abs(v-x)<.022)||v>.965;
-        A.emit(p,rand()<.6?upN:upN.clone().negate(),[[b,1]],vein?REG.ACCENT:region,.2+.5*u,vein?.7:1);
+        const u=rand(),v=lerp(-.22,1,rand());
+        const wu=W*Math.pow(Math.sin(Math.PI*clamp(u*.96+.04,0,1)),.6)*(1-.15*u);
+        const cup=-.12*Math.pow(v-mid,2)*wu/W;
+        const p=H.clone().addScaledVector(f,u*L).addScaledVector(lt,v*wu).addScaledVector(upN,cup+dy);
+        const side=((u*7.5-Math.abs(v-mid)*2.2)%1+1)%1;
+        const vein=Math.abs(v-mid)<.028||(side<.07&&u>.08&&u<.93)||v>.955||v<-.19;
+        A.emit(p,rand()<.6?upN:upN.clone().negate(),[[b,1]],vein?REG.ACCENT:REG.WING,.22+.78*u,vein?.75:1);
       }
     }});
     [1,-1].forEach(s=>{
-      wing(s>0?'wing_hl':'wing_hr',s,[s*.06,1.43,.26],[s*.1,-.07,-1],1.75,.42,-.03,REG.WING,[.2,.45,.7],1.0);
-      wing(s>0?'wing_fl':'wing_fr',s,[s*.07,1.46,.38],[s*.07,-.06,-1],1.95,.34,0,REG.BODY,[.15,.42,.66,.86],1.25);
+      wing(s>0?'wing_hl':'wing_hr',s,[s*.06,1.43,.26],[s*.12,-.07,-1],1.75,.56,-.035,.4,1.4);
+      wing(s>0?'wing_fl':'wing_fr',s,[s*.07,1.47,.38],[s*.09,-.06,-1],1.95,.5,.015,.38,2.3);
     });
     return parts;
   },

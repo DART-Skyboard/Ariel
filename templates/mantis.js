@@ -63,7 +63,8 @@ void main(){
   vec3 L=normalize(vec3(-.45,.62,.64));
   float nl=dot(n,L),wrap=max(0.,(nl+.5)/1.5),rim=pow(1.-abs(n.z),2.2);
   float tw=1.+.25*sin(uT*(1.6+2.5*aJ.y)+aJ.y*60.);
-  vec3 c=aC*(.24+.92*wrap)+aC*rim*.5+vec3(pow(max(0.,dot(n,normalize(L+vec3(0.,0.,1.)))),24.)*.3)+vec3(1.,.45,.75)*max(0.,-nl)*.12;
+  vec3 c=aC*(.32+.92*wrap)+aC*rim*.45+vec3(pow(max(0.,dot(n,normalize(L+vec3(0.,0.,1.)))),24.)*.35)+vec3(1.,.45,.8)*max(0.,-nl)*.1;
+  c=mix(vec3(dot(c,vec3(.3,.59,.11))),c,1.12);
   float wing=(part>=4&&part<=7)?1.:0.;
   vC=c*tw;vA=mix(.2,1.,smoothstep(-.35,.15,n.z))*(1.-.4*wing*uFast);
   float w=6.5-p.z;gl_Position=vec4(p.x*2.6,p.y*2.6-.55*w,0.,w);
@@ -89,12 +90,13 @@ var dead=false,N=0;
 cv.addEventListener('webglcontextlost',function(){dead=true;root.remove()});
 
 /* palette -> per-point colour (same rules as the rig app) */
-var PALS={orchid:['#fff3f9','#ff87c8','#ffc3e2','#ff5cae','#ffb3dc'],blue:['#eef5ff','#6aa6ff','#a9c9ff','#3f7dff','#b8d8ff'],green:['#9fcf3e','#cfe878','#6f962c','#e4f59a','#bcd86a']};
+/* base, tip, spot, accent, eye, far tip */
+var PALS={orchid:['#fff6fb','#ff5cb4','#ffc6e6','#ff2e93','#ff8cc8','#b65cff'],blue:['#f2f7ff','#4f8dff','#9cc2ff','#2f6bff','#9fd0ff','#8a5cff'],green:['#8fd13a','#c9ef5a','#5f9a26','#e9ff8a','#c8e86a','#f2e45a']};
 function hx(h){return[parseInt(h.slice(1,3),16)/255,parseInt(h.slice(3,5),16)/255,parseInt(h.slice(5,7),16)/255]}
 function colours(dv,n){
   var p=(PALS[PAL]||PALS.orchid).map(hx),out=new Uint8Array(n*3),thr=1-.45*.55;
   for(var i=0;i<n;i++){var o=256+i*16,reg=dv.getUint8(o+10),g=dv.getUint8(o+11)/255,m=dv.getUint8(o+12)/255,jit=.94+dv.getUint8(o+14)/255*.12,c=[0,0,0];
-    for(var k=0;k<3;k++)c[k]=p[0][k]+(p[1][k]-p[0][k])*g;
+    for(var k=0;k<3;k++)c[k]=g>.62?p[1][k]+(p[5][k]-p[1][k])*(g-.62)/.38:p[0][k]+(p[1][k]-p[0][k])*g/.62;
     var t=Math.max(0,Math.min(1,(m-thr+.04)/.09));t=t*t*(3-2*t)*(reg<2||reg===5?1:0);
     for(k=0;k<3;k++)c[k]+=(p[2][k]-c[k])*t*.85;
     if(reg===2||reg===6)c=p[3].slice();else if(reg===3)c=p[4].slice();else if(reg===4)c=[p[4][0]*.08+.02,p[4][1]*.06+.01,p[4][2]*.1+.03];
@@ -202,7 +204,7 @@ function step(dt){
   else if(mode==='hop'){
     var u=Math.min(1,modeT/dur),e=ease(u);
     x=from.x+(to.x-from.x)*e;y=from.y+(to.y-from.y)*u-hopH*4*u*(1-u);
-    tuck=.6*Math.sin(u*Math.PI);flapAmp=.35*Math.sin(u*Math.PI);
+    tuck=.6*Math.sin(u*Math.PI);flapAmp=Math.sin(Math.min(1,u*1.6)*Math.PI);open=Math.max(open,.7*flapAmp);
     if(to.el&&to.el.isConnected){var rr=to.el.getBoundingClientRect();to.x=rr.left+to.ox;to.y=rr.top;}
     if(u>=1)land();
   }
@@ -214,9 +216,9 @@ function step(dt){
     tuck=1;flapAmp=1;
     if(v>=1){if(!to.el){mode='wait';wait=2+Math.random()*3;x=-300;return}land();}
   }
-  if(mode!=='takeoff'&&mode!=='fly')open=Math.max(0,open-dt*3);
+  if(mode!=='takeoff'&&mode!=='fly'&&mode!=='hop')open=Math.max(0,open-dt*3);
   var fast=mode==='fly'||mode==='takeoff';
-  flapP+=dt*(fast?44:20);
+  flapP+=dt*(fast?44:mode==='hop'?34:20);
   lift+=((fast?.15:0)-lift)*Math.min(1,dt*8);
   legT+=((tuck)-legT)*Math.min(1,dt*(tuck>legT?9:6));
   if(mode!=='perch'){thy=0;thp=fast?-.15:0;thr=0;sway*=.9;}
@@ -238,12 +240,12 @@ function frame(now){
   root.style.display='';
   fr.style.transform='translate('+x.toFixed(1)+'px,'+(y+s.crouch*6).toFixed(1)+'px)';
   gl.clear(gl.COLOR_BUFFER_BIT);
-  gl.uniform1f(U.uT,t);gl.uniform1f(U.uPx,dpr*S/250*(small?1.25:1.1)*Math.sqrt(14000/N));gl.uniform1f(U.uS,.78*sc);gl.uniform1f(U.uFast,s.fast?1:0);
+  gl.uniform1f(U.uT,t);gl.uniform1f(U.uPx,dpr*S/250*(small?1.25:1.1)*Math.sqrt(16000/N));gl.uniform1f(U.uS,.78*sc);gl.uniform1f(U.uFast,s.fast?1:0);
   gl.uniformMatrix3fv(U.uR,false,mat(yaw,.3,sway));
   gl.uniformMatrix3fv(U.uHead,false,mat(hy,-hp,hr));
   var beat=Math.sin(flapP),o=open,ws=[];
   [[1,1.45,.25,.8],[-1,1.45,.25,.8],[1,1.62,.15,1],[-1,1.62,.15,1]].forEach(function(w,i){
-    var ly=lift+o*w[2]+(s.fast?beat*.75*w[3]:s.flap*beat*.5*w[3]);ws=ws.concat(wingM(w[0],w[1]*Math.max(o,s.flap*.6),ly));});
+    var ly=lift+o*w[2]+beat*.75*w[3]*(s.fast?1:s.flap);ws=ws.concat(wingM(w[0],w[1]*o,ly));});
   gl.uniformMatrix3fv(U.uWing,false,new Float32Array(ws));
   var lg=legT*1.05,lu=lunge>0?Math.sin(Math.min(1,(.6-lunge)/.15)*Math.PI*.5)*(lunge<.25?lunge/.25:1):0;
   gl.uniform1fv(U.uLeg,new Float32Array([-1.1*lu+lg*.3,-1.1*lu+lg*.3,lg-s.crouch*.15,lg-s.crouch*.15,lg*.9+s.crouch*.12,lg*.9+s.crouch*.12]));
@@ -265,7 +267,7 @@ hit.addEventListener('click',function(){showCard(!cardOn);if(cardOn){var a=card.
 card.querySelector('button').addEventListener('click',function(){dead=true;root.remove();try{sessionStorage.setItem('rdMantis','off')}catch(e){}});
 addEventListener('keydown',function(e){if(e.key==='Escape'&&cardOn){showCard(false);hit.focus({preventScroll:true})}});
 
-fetch(new URL('rig/mantis.bin?v=1',SRC).href).then(function(r){if(!r.ok)throw 0;return r.arrayBuffer()}).then(function(b){
+fetch(new URL('rig/mantis.bin?v=2',SRC).href).then(function(r){if(!r.ok)throw 0;return r.arrayBuffer()}).then(function(b){
   var dv=new DataView(b),n=(b.byteLength-256)/16|0;
   piv=new Float32Array(b,0,64);var pv=new Float32Array(48);for(var i=0;i<16;i++){pv[i*3]=piv[i*4];pv[i*3+1]=piv[i*4+1];pv[i*3+2]=piv[i*4+2];}
   gl.uniform3fv(U.uPiv,pv);
