@@ -21,7 +21,7 @@ var small=innerWidth<=820;
 
 /* ---------- visit card ---------- */
 var css=`
-#rd-mantis{position:fixed;left:0;top:0;width:0;height:0;z-index:89;pointer-events:none}
+#rd-mantis{position:fixed;left:0;top:0;width:0;height:0;z-index:91;pointer-events:none}
 #rd-mantis .f{position:absolute;left:0;top:0;will-change:transform}
 #rd-mantis canvas{position:absolute;display:block;pointer-events:none}
 #rd-mantis .hit{position:absolute;border-radius:40%;pointer-events:none;cursor:pointer;background:none;border:0;padding:0;margin:0;min-width:0;box-shadow:none}
@@ -87,7 +87,8 @@ try{[[gl.VERTEX_SHADER,VS],[gl.FRAGMENT_SHADER,FS]].forEach(function(x){var o=gl
 gl.useProgram(pr);var U={};['uPiv','uHead','uWing','uLeg','uAbd','uAnt','uR','uS','uPx','uT','uFast'].forEach(function(k){U[k]=gl.getUniformLocation(pr,k)});
 gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.viewport(0,0,cv.width,cv.height);
 var dead=false,N=0;
-cv.addEventListener('webglcontextlost',function(){dead=true;root.remove()});
+cv.addEventListener('webglcontextlost',function(e){e.preventDefault();console.warn('mantis: graphics context lost');root.style.display='none'});
+cv.addEventListener('webglcontextrestored',function(){console.warn('mantis: graphics context restored, reload to see it again')});
 
 /* palette -> per-point colour (same rules as the rig app) */
 /* base, tip, spot, accent, eye, far tip */
@@ -123,7 +124,7 @@ function wingM(s,yaw,lift){ // Rz(s*lift) * Ry(-s*yaw)
 // x,y: the feet, in screen pixels. Perched on the top edge of an element, it rides along when the page scrolls.
 var x=-200,y=innerHeight*.4,face=1,yaw=1.1,tyaw=1.1,sc=.62,t=0,mode='wait',modeT=0,wait=2;
 var perch=null,pox=0,from=null,to=null,dur=1,hopH=0,open=0,flapP=0,lift=0,legT=0,abd=0,sway=0,lunge=0;
-var hy=0,hp=0,hr=0,thy=0,thp=0,thr=0,headT=1,ptr=null,cardOn=false,cardT=0,over=false,awake=false;
+var misses=0,hy=0,hp=0,hr=0,thy=0,thp=0,thr=0,headT=1,ptr=null,cardOn=false,cardT=0,over=false,awake=false;
 var PICK='img,button,.hp-app-card,[class*="card"],[class*="panel"],[class*="tile"],[class*="btn"],[class*="button"],a[class],figure,video,canvas,input,select,textarea,h1,h2';
 function visibleTop(el){
   var r=el.getBoundingClientRect();
@@ -131,10 +132,9 @@ function visibleTop(el){
   if(r.top<70||r.top>innerHeight-30||r.left>innerWidth-40||r.right<40)return null;
   var cs=getComputedStyle(el);if(cs.visibility==='hidden'||+cs.opacity<.2)return null;
   var mx=Math.max(r.left+30,40),Mx=Math.min(r.right-30,innerWidth-40);if(Mx-mx<10)return null;
-  var px=mx+Math.random()*(Mx-mx),e=document.elementFromPoint(px,r.top+3);
-  if(!e||!(el===e||el.contains(e)||e.contains(el)))return null;
-  var above=document.elementFromPoint(px,Math.max(2,r.top-40));
-  if(above&&root.contains(above))above=null;
+  var px=mx+Math.random()*(Mx-mx),st=document.elementsFromPoint(px,r.top+3),ok=false;
+  for(var i=0;i<st.length&&i<12;i++){var e=st[i];if(root.contains(e))continue;if(e===el||el.contains(e)){ok=true;break}}
+  if(!ok)return null;
   return {el:el,x:px,y:r.top,ox:px-r.left};
 }
 function okBox(el){
@@ -146,9 +146,9 @@ function okBox(el){
 // plus the usual suspects (cards, buttons, images), so it finds perches on any page.
 function choose(far){
   var cands=[],seen=new Set(),i,el;
-  for(i=0;i<36;i++){
-    el=document.elementFromPoint(20+Math.random()*(innerWidth-40),80+Math.random()*(innerHeight-120));
-    for(var k=0;el&&k<6;k++,el=el.parentElement){if(okBox(el)&&!seen.has(el)){seen.add(el);cands.push(el);break}}
+  for(i=0;i<24;i++){
+    var stk=document.elementsFromPoint(20+Math.random()*(innerWidth-40),80+Math.random()*(innerHeight-120));
+    for(var q=0;q<stk.length&&q<10;q++){el=stk[q];for(var k=0;el&&k<4;k++,el=el.parentElement){if(okBox(el)&&!seen.has(el)){seen.add(el);cands.push(el);break}}}
   }
   var all=document.querySelectorAll(PICK);
   for(i=0;i<40&&all.length;i++){el=all[Math.floor(Math.random()*all.length)];if(!seen.has(el)&&okBox(el)){seen.add(el);cands.push(el)}}
@@ -187,11 +187,11 @@ function ease(u){return u<.5?2*u*u:1-Math.pow(-2*u+2,2)/2}
 function step(dt){
   t+=dt;modeT+=dt;
   var flapAmp=0,tuck=0,crouch=0;
-  if(mode==='wait'){if(!blocked()&&(wait-=dt)<0){x=-120;y=innerHeight*.3;awake=true;go(choose(true)||{x:innerWidth*.6,y:innerHeight*.6,el:document.body,ox:0});}}
+  if(mode==='wait'){if(!blocked()&&(wait-=dt)<0){x=-120;y=innerHeight*.3;awake=true;var c0=choose(true);if(c0)go(c0);else{x=-200;wait=1.5;if(++misses===3)console.warn('mantis: no place to land on this screen yet');}}}
   else if(mode==='perch'){
     if(perch.el&&perch.el.isConnected){var r=perch.el.getBoundingClientRect();x=r.left+pox;y=r.top;
-      if(r.top<60||r.top>innerHeight-20||r.width<20){go(choose(false));}}
-    else go(choose(false));
+      if(r.top<60||r.top>innerHeight-20||r.width<20){perch=null;go(choose(false));}}
+    else{perch=null;go(choose(false));}
     if(!over&&!cardOn&&(wait-=dt)<0)go(choose(Math.random()<.35));
     // peering: rock side to side, head swivels; follows the pointer when it is near
     sway=Math.sin(t*2.1)*.05*(Math.sin(t*.37)>.2?1:.25);
@@ -255,6 +255,7 @@ function frame(now){
   kick();
 }
 function kick(){if(!run&&!dead)run=requestAnimationFrame(frame)}
+window.__rdMantisState=function(){return {mode:mode,x:Math.round(x),y:Math.round(y),points:N,perch:perch?perch.el.tagName.toLowerCase()+(perch.el.className&&typeof perch.el.className==='string'?'.'+perch.el.className.split(' ')[0]:''):'none'}};
 function place(){var b=S*.36;hit.style.cssText='left:'+(-b*.7)+'px;top:'+(-S*.6)+'px;width:'+(b*1.4)+'px;height:'+(S*.6)+'px'}
 place();
 
