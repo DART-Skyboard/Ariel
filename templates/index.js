@@ -87,6 +87,7 @@ app.get('/reflexpotentials.html', (req, res) => res.sendFile(path.join(__dirname
 app.get('/arc-edge-measure.html', (req, res) => res.sendFile(path.join(__dirname, 'templates', 'arc-edge-measure.html')));
 app.get('/arc-edge-mandelbrot.html', (req, res) => res.sendFile(path.join(__dirname, 'templates', 'arc-edge-mandelbrot.html')));
 app.get('/octarig.html', (req, res) => res.sendFile(path.join(__dirname, 'templates', 'octarig.html')));
+app.get('/rig.html', (req, res) => res.sendFile(path.join(__dirname, 'templates', 'rig.html')));
 app.get('/altitude.html', (req, res) => res.sendFile(path.join(__dirname, 'templates', 'altitude.html')));
 app.get('/arc-flow.html', (req, res) => res.sendFile(path.join(__dirname, 'templates', 'arc-flow.html')));
 app.get('/skinwalker.html', (req, res) => res.sendFile(path.join(__dirname, 'templates', 'skinwalker.html')));
