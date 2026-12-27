@@ -135,10 +135,24 @@ function visibleTop(el){
   if(above&&root.contains(above))above=null;
   return {el:el,x:px,y:r.top,ox:px-r.left};
 }
+function okBox(el){
+  if(!el||el===document.body||el===document.documentElement||root.contains(el))return false;
+  var r=el.getBoundingClientRect();
+  return r.width>=60&&r.width<=innerWidth*.96&&r.height>=18&&r.height<innerHeight*.85&&r.top>=70&&r.top<=innerHeight-40;
+}
+// Candidates come from what is actually under random points on screen (any element with a visible top edge),
+// plus the usual suspects (cards, buttons, images), so it finds perches on any page.
 function choose(far){
-  var all=document.querySelectorAll(PICK),best=null,bs=-1e9,n=Math.min(all.length,500);
-  for(var i=0;i<70;i++){
-    var el=all[Math.floor(Math.random()*all.length)];if(!el||root.contains(el)||(perch&&el===perch.el))continue;
+  var cands=[],seen=new Set(),i,el;
+  for(i=0;i<36;i++){
+    el=document.elementFromPoint(20+Math.random()*(innerWidth-40),80+Math.random()*(innerHeight-120));
+    for(var k=0;el&&k<6;k++,el=el.parentElement){if(okBox(el)&&!seen.has(el)){seen.add(el);cands.push(el);break}}
+  }
+  var all=document.querySelectorAll(PICK);
+  for(i=0;i<40&&all.length;i++){el=all[Math.floor(Math.random()*all.length)];if(!seen.has(el)&&okBox(el)){seen.add(el);cands.push(el)}}
+  var best=null,bs=-1e9;
+  for(i=0;i<cands.length;i++){
+    el=cands[i];if(perch&&el===perch.el)continue;
     var c=visibleTop(el);if(!c)continue;
     var d=Math.hypot(c.x-x,c.y-y),s=Math.random()*.6-Math.abs(d-(far?520:230))/400-(/^H\d$/.test(el.tagName)?.6:0);
     if(d<70)s-=3;
@@ -147,7 +161,7 @@ function choose(far){
   return best;
 }
 function go(target){
-  if(!target){mode='fly';from={x:x,y:y};to={x:Math.random()<.5?-160:innerWidth+160,y:120+Math.random()*(innerHeight*.4)};dur=1.6;perch=null;modeT=0;showHit(false);return}
+  if(!target){if(mode==='perch'&&perch&&perch.el&&perch.el.isConnected){wait=1.5;return}mode='fly';from={x:x,y:y};to={x:Math.random()<.5?-160:innerWidth+160,y:120+Math.random()*(innerHeight*.4)};dur=1.6;perch=null;modeT=0;showHit(false);return}
   var d=Math.hypot(target.x-x,target.y-y);
   from={x:x,y:y};to=target;perch=null;modeT=0;showHit(false);showCard(false);
   face=target.x>=x?1:-1;tyaw=face*(Math.PI/2-.42);
@@ -198,7 +212,7 @@ function step(dt){
     if(to.el&&to.el.isConnected){var r3=to.el.getBoundingClientRect();to.x=r3.left+to.ox;to.y=r3.top;}
     x=from.x+(to.x-from.x)*ee;y=from.y+(to.y-from.y)*ee-hopH*Math.sin(v*Math.PI)+Math.sin(t*9)*3;
     tuck=1;flapAmp=1;
-    if(v>=1){if(!to.el){mode='wait';wait=6+Math.random()*8;x=-300;return}land();}
+    if(v>=1){if(!to.el){mode='wait';wait=2+Math.random()*3;x=-300;return}land();}
   }
   if(mode!=='takeoff'&&mode!=='fly')open=Math.max(0,open-dt*3);
   var fast=mode==='fly'||mode==='takeoff';
