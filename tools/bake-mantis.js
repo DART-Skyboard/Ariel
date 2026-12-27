@@ -3,7 +3,7 @@
    Layout (little endian):
      header: 16 pivots x vec4 float32 (256 bytes), one per body part, in the baked model space
      points: N x 16 bytes: int16 x,y,z (units / 6000), int8 nx,ny,nz, uint8 part, uint8 region, uint8 grad,
-             uint8 mottle, uint8 k (fraction along the limb), uint8 seed, uint8 size, uint8 pad
+             uint8 mottle, uint8 k (fraction along the limb), uint8 seed, uint8 size  (16 bytes, no padding)
    Model space: feet centred on the origin, floor at y=0, head toward +z.
    Parts: 0 body, 1 head, 2/3 antenna L/R, 4..7 wings FL FR HL HR, 8/9 forelegs, 10/11 mid legs, 12/13 hind legs, 14 abdomen */
 global.THREE=require('three');
