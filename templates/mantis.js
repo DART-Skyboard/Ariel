@@ -16,7 +16,8 @@ var ORIGIN=SRC.origin.indexOf('radicaldeepscale.com')>=0||SRC.origin===location.
 var SITE=/radicaldeepscale\.com$/.test(location.hostname)?'':'https://radicaldeepscale.com';
 var WAIT=me&&me.dataset.wait,PAL=(me&&me.dataset.colors)||'orchid';
 if(matchMedia('(prefers-reduced-motion:reduce)').matches)return;
-try{if(sessionStorage.getItem('rdMantis')==='off')return;}catch(e){}
+var DBG=/mantisdebug/.test(location.search+location.hash),dbg=null;
+try{if(sessionStorage.getItem('rdMantisHidden')==='1'&&!DBG)return;}catch(e){}
 var small=innerWidth<=820;
 
 /* ---------- visit card ---------- */
@@ -41,7 +42,9 @@ var css=`
 #rd-mantis .card a:hover{border-color:rgba(255,255,255,.4)}
 #rd-mantis .card a:focus-visible,#rd-mantis .card button:focus-visible{outline:2px solid #fff;outline-offset:2px}
 #rd-mantis .card button{position:absolute;right:6px;top:5px;width:30px;height:30px;min-width:0;margin:0;border:0;border-radius:50%;background:none;box-shadow:none;color:rgba(255,255,255,.75);font:400 20px/1 system-ui,sans-serif;text-transform:none;cursor:pointer;padding:0}
-#rd-mantis .card button:hover{color:#fff;background:rgba(255,255,255,.1)}`;
+#rd-mantis .card button:hover{color:#fff;background:rgba(255,255,255,.1)}
+#rd-mantis .card .hide{display:block;margin:8px 2px 0;font-size:12px;color:rgba(255,255,255,.55);cursor:pointer;text-decoration:underline}
+#rd-mantis-dbg{position:fixed;left:6px;bottom:6px;z-index:2147483647;max-width:94vw;padding:6px 8px;border-radius:8px;background:rgba(0,0,0,.78);color:#9f9;font:11px/1.35 ui-monospace,monospace;white-space:pre-wrap;pointer-events:none}`;
 var st=document.createElement('style');st.textContent=css;document.head.appendChild(st);
 
 /* ---------- drawing ---------- */
@@ -76,9 +79,9 @@ void main(){float a=vA*smoothstep(.5,.18,length(gl_PointCoord-.5));o=vec4(vC*a,a
 var S=small?200:280,dpr=Math.min(devicePixelRatio||1,small?2:1.75);
 var root=document.createElement('div');root.id='rd-mantis';root.style.display='none';
 root.innerHTML='<div class="f"><canvas aria-hidden="true"></canvas><button class="hit" type="button" aria-label="The mantis: visit Mantis Nav or Reflex Rig"></button>'+
-  '<div class="card" role="dialog" aria-label="Visit"><button type="button" aria-label="Hide the mantis">&times;</button><p>Where to?</p>'+
+  '<div class="card" role="dialog" aria-label="Visit"><button type="button" aria-label="Close">&times;</button><p>Where to?</p>'+
   '<a class="nav" href="'+SITE+'/mn.html"><b>Mantis Nav</b><span>The navigation tool</span></a>'+
-  '<a class="rig" href="'+SITE+'/rig.html"><b>Reflex Rig</b><span>Pose and animate this mantis</span></a></div></div>';
+  '<a class="rig" href="'+SITE+'/rig.html"><b>Reflex Rig</b><span>Pose and animate this mantis</span></a><span class="hide" role="button" tabindex="0">Hide the mantis</span></div></div>';
 var fr=root.firstChild,cv=fr.children[0],hit=fr.children[1],card=fr.children[2];
 cv.width=cv.height=Math.round(S*dpr);cv.style.cssText='width:'+S+'px;height:'+S+'px;left:'+(-S/2)+'px;top:'+(-S*.775)+'px';
 var gl=cv.getContext('webgl2',{alpha:true,premultipliedAlpha:true,antialias:false});if(!gl)return;
@@ -261,6 +264,12 @@ function frame(now){
   kick();
 }
 function kick(){if(!run&&!dead)run=requestAnimationFrame(frame)}
+var dbgLog=[];function note(m){if(!DBG)return;dbgLog.push(m);if(dbgLog.length>4)dbgLog.shift();}
+if(DBG){dbg=document.createElement('div');dbg.id='rd-mantis-dbg';dbg.textContent='mantis: starting';(document.body||document.documentElement).appendChild(dbg);
+  ['warn','error'].forEach(function(k){var o=console[k];console[k]=function(){var a=[].map.call(arguments,String).join(' ');if(/mantis/i.test(a))note(a);o.apply(console,arguments)}});
+  setInterval(function(){var w=WAIT?document.querySelector(WAIT):null;dbg.textContent='mantis '+(dead?'DEAD ':'')+mode+'  at '+Math.round(x)+','+Math.round(y)+'  pts '+N+'  shown '+(root.isConnected&&root.style.display!=='none')+
+    '\nwait-for '+(WAIT||'-')+': '+(w?getComputedStyle(w).display:'n/a')+'  blocked '+blocked()+'  perch '+(perch?perch.el.tagName.toLowerCase()+'.'+String(perch.el.className).split(' ')[0]:'none')+
+    '\nview '+innerWidth+'x'+innerHeight+'  dpr '+(devicePixelRatio||1)+'  gl '+(gl&&!gl.isContextLost()?'ok':'LOST')+(dbgLog.length?'\n'+dbgLog.join('\n'):'')},500);}
 window.__rdMantisState=function(){return {mode:mode,x:Math.round(x),y:Math.round(y),points:N,perch:perch?perch.el.tagName.toLowerCase()+(perch.el.className&&typeof perch.el.className==='string'?'.'+perch.el.className.split(' ')[0]:''):'none'}};
 function place(){var b=S*.36;hit.style.cssText='left:'+(-b*.7)+'px;top:'+(-S*.6)+'px;width:'+(b*1.4)+'px;height:'+(S*.6)+'px'}
 place();
@@ -271,7 +280,9 @@ addEventListener('pointerdown',function(e){if(e.pointerType!=='mouse')ptr={x:e.c
 hit.addEventListener('pointerenter',function(e){if(e.pointerType==='mouse'){over=true;showCard(true)}});
 [hit,card].forEach(function(el){el.addEventListener('pointerleave',function(e){if(e.pointerType==='mouse'){over=false;cardT=1.2}});el.addEventListener('pointerenter',function(e){if(e.pointerType==='mouse')over=true})});
 hit.addEventListener('click',function(){showCard(!cardOn);if(cardOn){var a=card.querySelector('a');a&&a.focus({preventScroll:true})}});
-card.querySelector('button').addEventListener('click',function(){dead=true;root.remove();try{sessionStorage.setItem('rdMantis','off')}catch(e){}});
+card.querySelector('button').addEventListener('click',function(){showCard(false);over=false;wait=Math.max(wait,2)});
+var hideEl=card.querySelector('.hide');function hideAll(){dead=true;root.remove();try{sessionStorage.setItem('rdMantisHidden','1')}catch(e){}}
+hideEl.addEventListener('click',hideAll);hideEl.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' ')hideAll()});
 addEventListener('keydown',function(e){if(e.key==='Escape'&&cardOn){showCard(false);hit.focus({preventScroll:true})}});
 
 fetch(new URL('rig/mantis.bin?v=2',SRC).href).then(function(r){if(!r.ok)throw 0;return r.arrayBuffer()}).then(function(b){
@@ -286,5 +297,5 @@ fetch(new URL('rig/mantis.bin?v=2',SRC).href).then(function(r){if(!r.ok)throw 0;
   var cb=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,cb);gl.bufferData(gl.ARRAY_BUFFER,colours(dv,n),gl.STATIC_DRAW);
   gl.enableVertexAttribArray(4);gl.vertexAttribPointer(4,3,gl.UNSIGNED_BYTE,true,0,0);
   N=n;document.body.appendChild(root);wait=small?3:2.2;kick();
-}).catch(function(e){console.warn('mantis: model did not load',e)});
+}).catch(function(e){console.warn('mantis: model did not load '+e)});
 })();
