@@ -178,8 +178,14 @@ function blocked(){if(!WAIT)return false;var e=document.querySelector(WAIT);retu
 function showHit(on){hit.classList.toggle('on',on);if(!on&&!over&&!cardOn)hideCardSoon()}
 function showCard(on){
   cardOn=on;card.classList.toggle('on',on);
-  if(on){var w=212,left=face>0?S*.36:-S*.36-w;if(x+left<8||x+left+w>innerWidth-8)left=Math.max(8-x,Math.min(innerWidth-8-w-x,-w/2));
-    card.style.left=left+'px';card.style.top=(y-S*.8<70?-S*.2:-S*.8)+'px';cardT=7;}
+  if(on){
+    // beside the mantis when there's room, otherwise below its feet or above its head, never over it
+    var w=212,h=card.offsetHeight||190,left=face>0?S*.36:-S*.36-w,top=-S*.6;
+    if(x+left<8||x+left+w>innerWidth-8){
+      left=Math.max(8-x,Math.min(innerWidth-8-w-x,-w/2));
+      top=y+16+h<innerHeight-8?16:-S*.78-h;
+    }else if(y+top<8)top=8-y;
+    card.style.left=left+'px';card.style.top=top+'px';cardT=7;}
 }
 function hideCardSoon(){cardT=Math.min(cardT,.6)}
 function ease(u){return u<.5?2*u*u:1-Math.pow(-2*u+2,2)/2}
