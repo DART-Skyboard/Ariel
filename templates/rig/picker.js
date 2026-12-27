@@ -163,7 +163,7 @@ function track(vertical,get,set){
 var D=240; /* main pad size */
 function build(){
   dpr=Math.min(window.devicePixelRatio||1,2);
-  var st=document.createElement('style'); st.id='rrp-css'; st.textContent=CSS; document.head.appendChild(st);
+  addCSS();
   panel=h('div'); panel.id='rrp'; panel.setAttribute('role','dialog'); panel.setAttribute('aria-label','Colour picker');
   var inner=h('div','rrp-inner'); panel.appendChild(inner);
 
@@ -456,7 +456,14 @@ function attach(inp){
   sw.addEventListener('click',function(e){e.preventDefault(); open(inp);});
   syncSwatch(inp);
 }
+/* The styles go in at load: the swatches need them before the picker first opens
+   (without them iOS draws each swatch as an empty dot until then). */
+function addCSS(){
+  if(document.getElementById('rrp-css'))return;
+  var st=document.createElement('style'); st.id='rrp-css'; st.textContent=CSS; document.head.appendChild(st);
+}
 function init(){
+  addCSS();
   document.querySelectorAll('input[type=color]').forEach(attach);
   new MutationObserver(function(){document.querySelectorAll('input[type=color]').forEach(attach);})
     .observe(document.body,{childList:true,subtree:true});
