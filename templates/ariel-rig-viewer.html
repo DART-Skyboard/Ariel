@@ -428,6 +428,30 @@ function hostFor(C){
 }
 function syncSlotBoard(){ const p=castOf(CHAR); if(p) p.board=board; }
 function dropBoard(){ if(board){ if(CHAR&&CHAR.root&&CHAR.root.parent===board){ board.remove(CHAR.root); } if(board.parent) board.parent.remove(board); try{disposeTree(board);}catch(e){} board=null; syncSlotBoard(); } }
+function captureRestPose(C){
+  if(!C||!C.root) return;
+  const pose=[];
+  C.root.traverse(o=>{ if(o.isBone) pose.push({b:o,p:o.position.clone(),q:o.quaternion.clone(),s:o.scale.clone()}); });
+  C._restPose=pose;
+}
+function resetRestPose(C){
+  if(!C) return;
+  C._palmW=0;
+  if(C._restPose&&C._restPose.length){
+    for(const r of C._restPose){ r.b.position.copy(r.p); r.b.quaternion.copy(r.q); r.b.scale.copy(r.s); }
+  } else if(C.root){
+    C.root.traverse(o=>{ if(o.isBone) o.scale.set(1,1,1); });
+  }
+}
+function enforceUnmountedScale(C){
+  if(!C||!C.root||C.mounted) return;
+  const sc=TARGET_STAND_HEIGHT/(C.rawHeight||TARGET_STAND_HEIGHT);
+  const rs=C.root.scale;
+  if(Math.abs(rs.x-sc)>1e-4||Math.abs(rs.y-sc)>1e-4||Math.abs(rs.z-sc)>1e-4||rs.z<0){
+    rs.setScalar(sc);
+    C.root.updateMatrixWorld(true);
+  }
+}
 function standUp(C,host){
   if(!C||!C.root) return;
   if(C.root.parent) C.root.parent.remove(C.root);
@@ -551,7 +575,7 @@ async function loadAll(src){
   charBuf=c; animBuf=a; hairBuf=h;
   const gltf=await parseGLB(c); promoteMeshAttributes(gltf.scene);
   K.charSetup(gltf);                                  // the game's bone map, shadows, material fix
-  CHAR.mixer=new THREE.AnimationMixer(CHAR.root); K._charWrapMixer();   // thumbs, palms, gaze after every clip update
+  CHAR.mixer=new THREE.AnimationMixer(CHAR.root); K._charWrapMixer();   // thumbs, palms, gaze after every clip update captureRestPose(CHAR);
   const box=new THREE.Box3().setFromObject(CHAR.root); const rh=box.max.y-box.min.y;
   CHAR.rawHeight=rh>0.001?rh:1; CHAR.scaleForBoard=K._clamp(K.CHAR_BOARD_TARGET_UNITS/CHAR.rawHeight,0.02,5); CHAR.feetOffset=-box.min.y;
   CHAR.loaded=true; CHAR.root.visible=true; scene.add(CHAR.root);
@@ -644,7 +668,7 @@ function playPreset(p){
   const i=rawClips.findIndex(c=>c.name===p.clip); if(i<0||!CHAR) return;
   if(CHAR.mounted){ unmount(); if(board) board.visible=false; $('boardtoggle').textContent='Board: off'; frameCam(); }
   stopAll(); CHAR.state=null; mode='raw';
-  try{ CHAR._palmW=0; const sk=CHAR.skinnedMesh&&CHAR.skinnedMesh.skeleton; if(sk) sk.pose(); }catch(e){}   // every preset starts from the rest pose: no bone keeps the previous clip's pose (finger/wrist carry-over)
+  try{ resetRestPose(CHAR); }catch(e){}   // every preset starts from the rest pose: no bone keeps the previous clip's pose (finger/wrist carry-over)
   const c=rawClips[i]; rawAction=CHAR.mixer.clipAction(c); rawAction.reset();
   if(p.loop==='once'){ rawAction.setLoop(THREE.LoopOnce,1); rawAction.clampWhenFinished=true; } else rawAction.setLoop(THREE.LoopRepeat,Infinity);
   rawAction.play(); rawAction.paused=!playing; $('scrub').max=c.duration; $('clip').value='r:'+i; emmaCur=p.id;
@@ -664,7 +688,7 @@ async function loadEmma(){
     fill.style.width='92%';
     const gltf=await parseGLB(c.buf); promoteMeshAttributes(gltf.scene);
     K.charSetup(gltf);                                   // the game's bone map, material fix, shadows (same call as Ariel)
-    CHAR.mixer=new THREE.AnimationMixer(CHAR.root); K._charWrapMixer();
+    CHAR.mixer=new THREE.AnimationMixer(CHAR.root); K._charWrapMixer(); captureRestPose(CHAR);
     const box=new THREE.Box3().setFromObject(CHAR.root); const rh=box.max.y-box.min.y;
     CHAR.rawHeight=rh>0.001?rh:1; CHAR.scaleForBoard=K._clamp(K.CHAR_BOARD_TARGET_UNITS/CHAR.rawHeight,0.02,5); CHAR.feetOffset=-box.min.y;
     CHAR.loaded=true; CHAR.root.visible=true; scene.add(CHAR.root);
@@ -761,7 +785,7 @@ async function loadAnya(opts){
     fill.style.width='70%';
     const gltf=await parseGLB(c.buf); promoteMeshAttributes(gltf.scene);
     K.charSetup(gltf);
-    CHAR.mixer=new THREE.AnimationMixer(CHAR.root); K._charWrapMixer();
+    CHAR.mixer=new THREE.AnimationMixer(CHAR.root); K._charWrapMixer(); captureRestPose(CHAR);
     const bx=new THREE.Box3().setFromObject(CHAR.root); const rh=bx.max.y-bx.min.y;
     CHAR.rawHeight=rh>0.001?rh:1; CHAR.scaleForBoard=K._clamp(K.CHAR_BOARD_TARGET_UNITS/CHAR.rawHeight,0.02,5); CHAR.feetOffset=-bx.min.y;
     CHAR.loaded=true; CHAR.root.visible=true; scene.add(CHAR.root);
@@ -1234,13 +1258,10 @@ function sbAnimTargets(){
   const s=sbSelected(); return s?[s]:[];
 }
 function sbDismountFor(slot){
-  const C=slot.CHAR; if(!C.mounted) return;
-  if(C.root.parent) C.root.parent.remove(C.root);
-  (slot.cast?slot.anchor:scene).add(C.root); C.mounted=false;
-  C.root.position.set(0,0,0); C.root.rotation.set(0,0,0); C.root.scale.set(1,1,1);
+  const C=slot.CHAR; if(!C||!C.root) return;
+  if(!C.mounted){ enforceUnmountedScale(C); return; }
+  standUp(C, slot.cast?slot.anchor:scene);
   if(slot.board) slot.board.visible=false;
-  const s=TARGET_STAND_HEIGHT/(C.rawHeight||TARGET_STAND_HEIGHT); C.root.scale.setScalar(s); C.root.updateMatrixWorld(true);
-  const b=new THREE.Box3().setFromObject(C.root); C.root.position.y+=-b.min.y;
 }
 function sbPlayGameOn(slot,k){
   const C=slot.CHAR, KK=slot.K; if(!C||!C.mixer) return;
@@ -1257,7 +1278,7 @@ function sbPlayRawOn(slot,name,loopOnce){
   const c=(clips||[]).find(q=>q.name===name); if(!c) return;
   sbDismountFor(slot);
   C.mixer.stopAllAction();
-  try{ C._palmW=0; const sk=C.skinnedMesh&&C.skinnedMesh.skeleton; if(sk) sk.pose(); }catch(e){}
+  try{ resetRestPose(C); }catch(e){}
   const a=C.mixer.clipAction(c); a.reset();
   if(loopOnce){ a.setLoop(THREE.LoopOnce,1); a.clampWhenFinished=true; } else a.setLoop(THREE.LoopRepeat,Infinity);
   a.play(); slot.rawAction=a; if(C===CHAR) rawAction=a;
@@ -1519,6 +1540,7 @@ function tick(){
   let primaryDone=false;
   for(const slot of list){
     const C=slot.CHAR, KK=slot.K||K; if(!(C&&C.loaded&&C.mixer)) continue;
+    if(!C.mounted) enforceUnmountedScale(C);
     const sdt=playing?dt*(+$('speed').value):0;
     try{ if(C.mounted&&mode==='game'&&KK) KK.applySkyboardStance(simT); }catch(e){}
     C.mixer.update(sdt);
