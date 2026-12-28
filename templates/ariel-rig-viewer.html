@@ -9,7 +9,7 @@
 html,body{height:100%}
 body{background:var(--bg);color:var(--fg);font:15px/1.45 "IBM Plex Sans",system-ui,sans-serif;padding-inline:16px;padding-block:12px;box-sizing:border-box}
 .app{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:12px;height:100%;min-height:0}
-@media(max-width:760px){.app{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}}
+@media(max-width:1100px),(pointer:coarse){.app{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(48vh,1fr) auto}#stage{min-height:48vh;height:48vh}}
 #stage{position:relative;background:var(--stage);border:1px solid var(--line);border-radius:6px;min-height:280px;overflow:hidden}
 #stage canvas{display:block;width:100%;height:100%}
 #bgmedia{position:absolute;inset:0;overflow:hidden;pointer-events:none}
@@ -142,7 +142,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
     if(G.sha) el.innerHTML='Game build: <a target="_blank" rel="noopener" href="https://github.com/'+REPO+'/commit/'+G.sha+'">'+G.sha.slice(0,7)+'</a>'+(G.date?' ('+new Date(G.date).toLocaleString()+')':'')+(G.msg?'<br>'+G.msg.split('\n')[0].replace(/[<&]/g,c=>c==='<'?'&lt;':'&amp;'):'');
     else el.textContent='Game build: '+(qs.get('base')?G.base:'main (latest; the GitHub API was unavailable, so the commit could not be pinned)');
     const r=await fetch(G.base+'index.html'+G.bust); if(!r.ok) throw new Error('index.html '+r.status);
-    G.html=await r.text();
+    G.html=(await r.text()).split('assets/board-detail/').join('https://dartmeadow.space/assets/board-detail/');
     let im=null; try{ im=JSON.parse(/<script type="importmap">([\s\S]*?)<\/script>/.exec(G.html)[1]); }catch(e){}
     if(!im||!im.imports||!im.imports['three/webgpu']) im={imports:{'three':'https://cdn.jsdelivr.net/npm/three@0.185.0/build/three.webgpu.js','three/webgpu':'https://cdn.jsdelivr.net/npm/three@0.185.0/build/three.webgpu.js','three/tsl':'https://cdn.jsdelivr.net/npm/three@0.185.0/build/three.tsl.js','three/addons/':'https://cdn.jsdelivr.net/npm/three@0.185.0/examples/jsm/'}};
     G.three=im.imports['three/webgpu'];
@@ -315,6 +315,55 @@ function resize(){const w=stage.clientWidth,h=stage.clientHeight;renderer.setSiz
 new ResizeObserver(resize).observe(stage);resize();
 
 /* ---------- state ---------- */
+
+// (CE-47) iOS Safari WebGPU: KHR_mesh_quantization stores POSITION/NORMAL as normalized int16,
+// often interleaved. Promote those attributes to tightly packed Float32 so skinned meshes draw.
+function promoteMeshAttributes(root){
+  if(!root) return;
+  root.traverse(o=>{
+    const geo=o.geometry; if(!geo||!geo.attributes) return;
+    for(const name of Object.keys(geo.attributes)){
+      const attr=geo.attributes[name]; if(!attr||!attr.array) continue;
+      const arr=attr.isInterleavedBufferAttribute?attr.data.array:attr.array;
+      const intAttr=!(arr instanceof Float32Array);
+      const interleaved=!!attr.isInterleavedBufferAttribute;
+      if(!intAttr && !interleaved) continue;
+      const itemSize=attr.itemSize, count=attr.count;
+      const out=new Float32Array(count*itemSize);
+      const keepInt = !attr.normalized && (name==='skinIndex' || name==='joints');
+      for(let i=0;i<count;i++){
+        for(let k=0;k<itemSize;k++){
+          let v;
+          if(typeof attr.getComponent==='function') v=attr.getComponent(i,k);
+          else v=attr.getX ? (k===0?attr.getX(i):k===1?attr.getY(i):k===2?attr.getZ(i):attr.getW(i)) : 0;
+          out[i*itemSize+k]=v;
+        }
+      }
+      if(keepInt){
+        const ints=new Uint16Array(out.length);
+        for(let i=0;i<out.length;i++) ints[i]=out[i];
+        geo.setAttribute(name, new THREE.BufferAttribute(ints, itemSize, false));
+      } else {
+        geo.setAttribute(name, new THREE.Float32BufferAttribute(out, itemSize));
+      }
+    }
+    if(geo.morphAttributes){
+      for(const key of Object.keys(geo.morphAttributes)){
+        geo.morphAttributes[key]=(geo.morphAttributes[key]||[]).map(attr=>{
+          if(!attr) return attr;
+          const interleaved=!!attr.isInterleavedBufferAttribute;
+          const arr=interleaved?attr.data.array:attr.array;
+          if(arr instanceof Float32Array && !interleaved) return attr;
+          const itemSize=attr.itemSize, out=new Float32Array(attr.count*itemSize);
+          for(let i=0;i<attr.count;i++) for(let k=0;k<itemSize;k++) out[i*itemSize+k]=attr.getComponent(i,k);
+          return new THREE.Float32BufferAttribute(out, itemSize);
+        });
+      }
+    }
+    geo.computeBoundingBox(); geo.computeBoundingSphere();
+  });
+}
+
 const loader=new GLTFLoader();
 const parseGLB=buf=>new Promise((res,rej)=>loader.parse(buf,'',res,rej));
 const fetchBuf=async u=>{const r=await fetch(abs(u));if(!r.ok)throw new Error(u.split('/').pop()+' '+r.status);return r.arrayBuffer();};
@@ -389,14 +438,17 @@ function frameCam(){
     const bb=new THREE.Box3(); cast.forEach(p=>{ if(p.anchor) bb.expandByObject(p.anchor); });
     if(!bb.isEmpty()){
       const c=bb.getCenter(new THREE.Vector3()), hgt=Math.max(bb.max.y-bb.min.y,0.4), wide=Math.max(bb.max.x-bb.min.x,hgt);
-      ctl.target.copy(c); cam.position.set(c.x, c.y+hgt*0.2, c.z+Math.max(hgt,wide)*1.35); ctl.update(); return;
+      ctl.target.copy(c); const asp=Math.max(cam.aspect||1,0.18); const pull=asp<1?Math.min(2.6,1/Math.sqrt(asp)):1; cam.position.set(c.x, c.y+hgt*0.2, c.z+Math.max(hgt,wide)*1.35*pull); ctl.update(); return;
     }
   }
   // frame her real world-space bounds (mounted she is ~0.49 units tall on a 3-unit board)
   if(!CHAR||!CHAR.root){ ctl.update(); return; }
   scene.updateMatrixWorld(true);
   const bb=new THREE.Box3().setFromObject(CHAR.root), c=bb.getCenter(new THREE.Vector3()), hgt=Math.max(bb.max.y-bb.min.y,0.05);
-  ctl.target.copy(c); cam.position.set(c.x+hgt*0.9,c.y+hgt*0.25,c.z+hgt*2.3);
+  ctl.target.copy(c);
+  const asp=Math.max(cam.aspect||1, 0.18);
+  const pull=asp<1 ? Math.min(2.4, 1/Math.sqrt(asp)) : 1;
+  cam.position.set(c.x+hgt*0.9*pull, c.y+hgt*0.25, c.z+hgt*2.3*pull);
   ctl.update();
 }
 document.getElementById('resetview').onclick=()=>{ frameCam(); };
@@ -453,7 +505,7 @@ async function loadAll(src){
     src&&src.anim||fetchBuf(CHAR_DIR+'Meshy_AI_Autumn_biped_Meshy_AI_Meshy_Merged_Animations.glb').catch(()=>null),
     src&&src.hair||fetchBuf(CHAR_DIR+'ariel_hair_strands.bin').catch(()=>null)]);
   charBuf=c; animBuf=a; hairBuf=h;
-  const gltf=await parseGLB(c);
+  const gltf=await parseGLB(c); promoteMeshAttributes(gltf.scene);
   K.charSetup(gltf);                                  // the game's bone map, shadows, material fix
   CHAR.mixer=new THREE.AnimationMixer(CHAR.root); K._charWrapMixer();   // thumbs, palms, gaze after every clip update
   const box=new THREE.Box3().setFromObject(CHAR.root); const rh=box.max.y-box.min.y;
@@ -566,7 +618,7 @@ async function loadEmma(){
     const [c,a,h,m]=await Promise.all([emmaFetch(EMMA_FILES.char,false,prog(0.02,0.6)),emmaFetch(EMMA_FILES.anim,false,prog(0.6,0.8)),emmaFetch(EMMA_FILES.hair,true,prog(0.8,0.9)),emmaFetch(EMMA_FILES.manifest,true)]);
     emmaManifest=null; if(m){ try{ emmaManifest=JSON.parse(new TextDecoder().decode(m.buf)); }catch(e){} }
     fill.style.width='92%';
-    const gltf=await parseGLB(c.buf);
+    const gltf=await parseGLB(c.buf); promoteMeshAttributes(gltf.scene);
     K.charSetup(gltf);                                   // the game's bone map, material fix, shadows (same call as Ariel)
     CHAR.mixer=new THREE.AnimationMixer(CHAR.root); K._charWrapMixer();
     const box=new THREE.Box3().setFromObject(CHAR.root); const rh=box.max.y-box.min.y;
@@ -663,7 +715,7 @@ async function loadAnya(opts){
     const [a,h,m]=await Promise.all([anyaFetch(ANYA_FILES.anim,true),anyaFetch(ANYA_FILES.hair,true),anyaFetch(ANYA_FILES.manifest,true)]);
     emmaManifest=null; if(m){ try{ emmaManifest=JSON.parse(new TextDecoder().decode(m.buf)); }catch(e){} }
     fill.style.width='70%';
-    const gltf=await parseGLB(c.buf);
+    const gltf=await parseGLB(c.buf); promoteMeshAttributes(gltf.scene);
     K.charSetup(gltf);
     CHAR.mixer=new THREE.AnimationMixer(CHAR.root); K._charWrapMixer();
     const bx=new THREE.Box3().setFromObject(CHAR.root); const rh=bx.max.y-bx.min.y;
@@ -875,7 +927,7 @@ $('grav').oninput=e=>{ const v=+e.target.value; $('gravv').textContent=v; if(hai
 $('fly').oninput=e=>{ $('flyv').textContent=e.target.value; if(!+e.target.value){ const m=(CHAR&&CHAR.mounted)?board:CHAR&&CHAR.root; if(m) m.position.z=0; } };
 $('f-all').onchange=async e=>{ const inp=e.target; const files=[...inp.files]; const src={};
   try{ for(const f of files){ const n=f.name.toLowerCase(), b=await readBuf(f);
-      if(n.endsWith('.bin')) src.hair=b; else if(n.endsWith('.glb')||n.endsWith('.gltf')){ const g=await parseGLB(b); let skin=false; g.scene.traverse(o=>{ if(o.isSkinnedMesh) skin=true; }); if(skin&&!src.char) src.char=b; else if(g.animations.length) src.anim=b; } }
+      if(n.endsWith('.bin')) src.hair=b; else if(n.endsWith('.glb')||n.endsWith('.gltf')){ const g=await parseGLB(b); promoteMeshAttributes(g.scene); let skin=false; g.scene.traverse(o=>{ if(o.isSkinnedMesh) skin=true; }); if(skin&&!src.char) src.char=b; else if(g.animations.length) src.anim=b; } }
     if(!src.char&&!src.anim&&!src.hair){ status('Nothing usable in those files.'); return; }
     await loadAll({char:src.char||charBuf, anim:src.anim||animBuf, hair:src.hair||hairBuf}); note('using your '+Object.keys(src).join(', ')+' file(s)');
   }catch(err){ status('Load failed: '+(err.message||err)); } finally{ try{inp.value='';}catch(_){} } };
