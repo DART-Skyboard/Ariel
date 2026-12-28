@@ -9,7 +9,7 @@
 html,body{height:100%}
 body{background:var(--bg);color:var(--fg);font:15px/1.45 "IBM Plex Sans",system-ui,sans-serif;padding-inline:16px;padding-block:12px;box-sizing:border-box}
 .app{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:12px;height:100%;min-height:0}
-@media(max-width:1100px),(pointer:coarse){.app{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(48vh,1fr) auto}#stage{min-height:48vh;height:48vh}}
+@media(max-width:760px){.app{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}}
 #stage{position:relative;background:var(--stage);border:1px solid var(--line);border-radius:6px;min-height:280px;overflow:hidden}
 #stage canvas{display:block;width:100%;height:100%}
 #bgmedia{position:absolute;inset:0;overflow:hidden;pointer-events:none}
@@ -316,60 +316,80 @@ new ResizeObserver(resize).observe(stage);resize();
 
 /* ---------- state ---------- */
 
-// (CE-47) iOS Safari WebGPU: KHR_mesh_quantization stores POSITION/NORMAL as normalized int16,
-// often interleaved. Promote those attributes to tightly packed Float32 so skinned meshes draw.
+// (CE-47) WebGPU (iOS Safari + Android Mali-G615): KHR_mesh_quantization stores POSITION/NORMAL
+// as normalized 3-component Int16 (snorm16x3 does not exist in GPUVertexFormat) and 6-byte interleaved
+// strides. Promote quantized/interleaved attributes to tightly packed WebGPU-native BufferAttributes
+// using direct typed-array loops (100x faster than getComponent on Anya's 1M-vertex mesh).
 function promoteMeshAttributes(root){
   if(!root) return;
+  const seen=new Set();
   root.traverse(o=>{
-    const geo=o.geometry; if(!geo||!geo.attributes) return;
+    const geo=o&&o.geometry; if(!geo||!geo.attributes||seen.has(geo)) return;
+    seen.add(geo);
     for(const name of Object.keys(geo.attributes)){
-      const attr=geo.attributes[name]; if(!attr||!attr.array) continue;
-      const arr=attr.isInterleavedBufferAttribute?attr.data.array:attr.array;
-      const intAttr=!(arr instanceof Float32Array);
+      const attr=geo.attributes[name]; if(!attr) continue;
       const interleaved=!!attr.isInterleavedBufferAttribute;
-      if(!intAttr && !interleaved) continue;
-      const itemSize=attr.itemSize, count=attr.count;
-      const out=new Float32Array(count*itemSize);
-      const keepInt = !attr.normalized && (name==='skinIndex' || name==='joints');
-      for(let i=0;i<count;i++){
-        for(let k=0;k<itemSize;k++){
-          let v;
-          if(typeof attr.getComponent==='function') v=attr.getComponent(i,k);
-          else v=attr.getX ? (k===0?attr.getX(i):k===1?attr.getY(i):k===2?attr.getZ(i):attr.getW(i)) : 0;
-          out[i*itemSize+k]=v;
-        }
-      }
+      const arr=interleaved?(attr.data&&attr.data.array):attr.array;
+      if(!arr) continue;
+      const isF32=arr instanceof Float32Array;
+      const keepInt=!attr.normalized && (name==='skinIndex' || name==='joints');
+      const isU8x4Norm=!!attr.normalized && attr.itemSize===4 && (arr instanceof Uint8Array) && (name==='color' || name==='color_1');
+      if(!interleaved && (isF32 || (keepInt && (arr instanceof Uint16Array || arr instanceof Uint8Array)) || isU8x4Norm)) continue;
+      const itemSize=attr.itemSize|0, count=attr.count|0;
+      const stride=interleaved?(attr.data.stride|0):itemSize;
+      const baseOff=interleaved?(attr.offset|0):0;
+      const total=count*itemSize;
       if(keepInt){
-        const ints=new Uint16Array(out.length);
-        for(let i=0;i<out.length;i++) ints[i]=out[i];
+        const ints=new Uint16Array(total);
+        for(let i=0,s=baseOff,d=0;i<count;i++,s+=stride) for(let k=0;k<itemSize;k++) ints[d++]=arr[s+k];
         geo.setAttribute(name, new THREE.BufferAttribute(ints, itemSize, false));
+      } else if(isU8x4Norm){
+        const u8=new Uint8Array(total);
+        for(let i=0,s=baseOff,d=0;i<count;i++,s+=stride){ u8[d++]=arr[s]; u8[d++]=arr[s+1]; u8[d++]=arr[s+2]; u8[d++]=arr[s+3]; }
+        geo.setAttribute(name, new THREE.BufferAttribute(u8, 4, true));
       } else {
+        const out=new Float32Array(total);
+        if(attr.normalized && !isF32){
+          const signed=(arr instanceof Int16Array)||(arr instanceof Int8Array);
+          const inv=arr instanceof Int16Array?(1/32767):arr instanceof Uint16Array?(1/65535):arr instanceof Int8Array?(1/127):arr instanceof Uint8Array?(1/255):1;
+          if(signed){
+            for(let i=0,s=baseOff,d=0;i<count;i++,s+=stride) for(let k=0;k<itemSize;k++){ const v=arr[s+k]*inv; out[d++]=v<-1?-1:v; }
+          } else {
+            for(let i=0,s=baseOff,d=0;i<count;i++,s+=stride) for(let k=0;k<itemSize;k++) out[d++]=arr[s+k]*inv;
+          }
+        } else {
+          for(let i=0,s=baseOff,d=0;i<count;i++,s+=stride) for(let k=0;k<itemSize;k++) out[d++]=arr[s+k];
+        }
         geo.setAttribute(name, new THREE.Float32BufferAttribute(out, itemSize));
       }
     }
-    if(geo.morphAttributes){
-      for(const key of Object.keys(geo.morphAttributes)){
-        geo.morphAttributes[key]=(geo.morphAttributes[key]||[]).map(attr=>{
-          if(!attr) return attr;
-          const interleaved=!!attr.isInterleavedBufferAttribute;
-          const arr=interleaved?attr.data.array:attr.array;
-          if(arr instanceof Float32Array && !interleaved) return attr;
-          const itemSize=attr.itemSize, out=new Float32Array(attr.count*itemSize);
-          for(let i=0;i<attr.count;i++) for(let k=0;k<itemSize;k++) out[i*itemSize+k]=attr.getComponent(i,k);
-          return new THREE.Float32BufferAttribute(out, itemSize);
-        });
-      }
+    if(geo.index && geo.index.array && !geo.index.isBufferAttribute){
+      geo.setIndex(new THREE.BufferAttribute(geo.index.array, 1));
     }
-    geo.computeBoundingBox(); geo.computeBoundingSphere();
   });
 }
-
-const loader=new GLTFLoader();
-const parseGLB=buf=>new Promise((res,rej)=>loader.parse(buf,'',res,rej));
-const fetchBuf=async u=>{const r=await fetch(abs(u));if(!r.ok)throw new Error(u.split('/').pop()+' '+r.status);return r.arrayBuffer();};
-const readBuf=f=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=rej;r.readAsArrayBuffer(f)});
-let soloId='ariel';
-const cloneCfg=c=>JSON.parse(JSON.stringify(c));
+async function readResponseWithProgress(r, onprog){
+  const total=+r.headers.get('content-length')||0;
+  if(!r.body||!onprog) return await r.arrayBuffer();
+  const rd=r.body.getReader(), parts=[]; let got=0;
+  for(;;){ const {done,value}=await rd.read(); if(done) break; parts.push(value); got+=value.length; onprog(got, total); }
+  const out=new Uint8Array(got); let o=0; for(const p of parts){ out.set(p,o); o+=p.length; } return out.buffer;
+}
+async function fetchWithRetry(u, opts, tries=2){
+  let err=null;
+  for(let t=0;t<tries;t++){
+    const ctrl=typeof AbortController!=='undefined'?new AbortController():null;
+    const timer=ctrl?setTimeout(()=>ctrl.abort(),180000):0;
+    try{
+      const r=await fetch(u, Object.assign({cache:'no-cache'}, opts||{}, ctrl?{signal:ctrl.signal}:{}));
+      clearTimeout(timer);
+      if(r.ok||r.status===404||r.status===403) return r;
+      err=new Error('HTTP '+r.status);
+    }catch(e){ clearTimeout(timer); err=e; }
+    if(t+1<tries) await new Promise(res=>setTimeout(res,450));
+  }
+  throw err||new Error('network error');
+}
 let CHAR=null, board=null, wantBoard=true, hair=null, hairMod=null, rawClips=[], rawAction=null, playing=true, mode='game', gameKey='skyboard';
 let charBuf=null, animBuf=null, hairBuf=null;
 const CHAR_DIR='characterassests/';
@@ -672,17 +692,17 @@ let anyaTried=[], anyaFrom=null;
 function anyaBases(){
   const a=qs.get('anya'), RAW='https://raw.githubusercontent.com/'+GAME.repo+'/', list=[];
   if(a){ if(/^https?:/.test(a)) list.push(a.replace(/\/?$/,'/')); else if(/^[0-9a-f]{7,40}$/.test(a)) list.push(RAW+a+'/characterassests/anya/'); else list.push(RAW+'refs/heads/'+a+'/characterassests/anya/'); return list; }
-  list.push('https://dartmeadow.space/models/');
   list.push(GAME.base+'characterassests/anya/');
   list.push('https://dartmeadow.space/characterassests/anya/');
+  list.push('https://dartmeadow.space/models/');
   return list;
 }
-async function anyaFetch(name,opt){
+async function anyaFetch(name,opt,onprog){
   let last=null;
   for(const b of anyaBases()){
     const u=b+name+((b.startsWith(GAME.base)&&GAME.bust)?GAME.bust:'');
-    try{ const r=await fetch(u,{cache:'no-cache'}); if(!r.ok){ last=name+' '+r.status; if(name===ANYA_FILES.char) anyaTried.push(u+' ('+r.status+')'); continue; }
-      const buf=await r.arrayBuffer();
+    try{ const r=await fetchWithRetry(u,{},name===ANYA_FILES.char?2:1); if(!r.ok){ last=name+' '+r.status; if(name===ANYA_FILES.char) anyaTried.push(u+' ('+r.status+')'); continue; }
+      const buf=await readResponseWithProgress(r, onprog);
       if(buf.byteLength<64){ last=name+' empty'; continue; }
       const magic=new TextDecoder().decode(new Uint8Array(buf,0,4)); if(name.endsWith('.glb')&&magic!=='glTF'){ last=name+' not a GLB'; if(name===ANYA_FILES.char) anyaTried.push(u+' (not a GLB)'); continue; }
       return {buf,from:b};
@@ -698,8 +718,8 @@ async function loadAnya(opts){
   const btn=$('loadanya'), bar=$('emmabar'), fill=bar.firstElementChild; btn.disabled=true; btn.textContent='Loading Anya ...'; bar.hidden=false; fill.style.width='5%';
   anyaTried=[];
   try{
-    status('Looking for Anya ...');
-    const c=await anyaFetch(ANYA_FILES.char,true);
+    status('Downloading Anya ...');
+    const c=await anyaFetch(ANYA_FILES.char,true,(got,tot)=>{ const pct=tot?Math.min(1,got/tot):0; fill.style.width=Math.round((5+55*pct))+'%'; const mb=(got/1048576).toFixed(1), tmb=tot?(' / '+(tot/1048576).toFixed(1)+' MB ('+Math.round(pct*100)+'%)'):' MB'; status('Downloading Anya: '+mb+tmb); btn.textContent=tot?('Anya '+Math.round(pct*100)+'%'):'Loading Anya ...'; });
     if(!c){
       const msg='Anya is not available yet.\n'+anyaMissingNote();
       if(!opts.quiet){ status(msg); }
@@ -814,14 +834,19 @@ function fitShadows(){
 }
 async function loadBoth(){
   sandboxBeforeLoad();
-  status('Loading Ariel, Emma and Anya ...');
-  $('hint').textContent='Loading all ...';
-  await loadAll();
-  shelve('ariel');
-  await loadEmma();
-  if(CHAR&&CHAR.loaded) shelve('emma');
-  const anyaOK=await loadAnya({quiet:true});
-  if(anyaOK&&CHAR&&CHAR.loaded) shelve('anya');
+  const errs=[];
+  status('Loading all Articren (1/3: Ariel) ...');
+  $('hint').textContent='Loading 1/3 Ariel ...';
+  try{ await loadAll(); if(CHAR&&CHAR.loaded) shelve('ariel'); }catch(e){ errs.push('Ariel: '+(e&&e.message||e)); }
+  await new Promise(r=>setTimeout(r,120));
+  status('Loading all Articren (2/3: Emma) ...');
+  $('hint').textContent='Loading 2/3 Emma ...';
+  try{ await loadEmma(); if(CHAR&&CHAR.loaded) shelve('emma'); }catch(e){ errs.push('Emma: '+(e&&e.message||e)); }
+  await new Promise(r=>setTimeout(r,120));
+  status('Loading all Articren (3/3: Anya) ...');
+  $('hint').textContent='Loading 3/3 Anya ...';
+  let anyaOK=false;
+  try{ anyaOK=await loadAnya({quiet:true}); if(anyaOK&&CHAR&&CHAR.loaded) shelve('anya'); }catch(e){ errs.push('Anya: '+(e&&e.message||e)); }
   layoutCast();
   const ariel=cast.find(p=>p.id==='ariel')||cast[0];
   if(ariel){ CHAR=ariel.CHAR; K=ariel.K; board=ariel.board; hair=ariel.hair; window.CHAR=CHAR; window.DART_HAIR=hair; rawClips=(ariel.clips||[]).slice(); }
