@@ -30,6 +30,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
 #status{font:12px "IBM Plex Mono",monospace;color:var(--mute);white-space:pre-wrap;word-break:break-word}
 [hidden]{display:none!important}
 .grp{border-top:1px solid var(--line);padding-top:10px;display:flex;flex-direction:column;gap:8px}
+.clipgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.clipgrid button{padding:7px 6px;font-size:12px;font-weight:600;line-height:1.2;text-align:center;white-space:normal;word-break:break-word;background:var(--bg);color:var(--fg);border-color:var(--line)}.clipgrid button.on{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}.clipsub{font-size:11px;color:var(--mute);text-transform:uppercase;letter-spacing:.05em;margin-top:4px}
 .presets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.presets button{padding:6px 4px;font-size:12px;font-weight:600}.presets button.on{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}.presets button:not(.on){background:var(--bg);color:var(--fg);border-color:var(--line)}
 .pills{display:flex;gap:6px;flex-wrap:wrap}.pills button{width:auto;flex:1 1 0;padding:7px 8px;font-size:13px;font-weight:600;background:var(--bg);color:var(--fg);border-color:var(--line)}.pills button.on{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
 .tgl{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--fg);text-transform:none;letter-spacing:0;margin:0;cursor:pointer;padding:7px 9px;border:1px solid var(--line);border-radius:5px;background:var(--bg);user-select:none}
@@ -57,6 +58,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
     <div class="grp" style="border-top:0;padding-top:0">
       <div class="row"><button id="loadgame" type="button" style="padding:11px 6px;font-size:14px;white-space:nowrap">Load Ariel</button><button id="loademma" type="button" style="padding:11px 4px;font-size:13px;white-space:nowrap">Load Emma</button><button id="loadanya" type="button" style="padding:11px 4px;font-size:13px;white-space:nowrap">Load Anya</button></div>
       <div class="row"><button id="loadboth" type="button" style="padding:11px 9px;font-size:15px">Load all</button><button id="clearscene" class="alt" type="button" style="padding:11px 9px;font-size:15px">Clear scene</button></div>
+      <div style="margin-top:2px"><label for="f-all">Or test your own files (character or animation .glb, strand .bin)</label><input id="f-all" type="file" multiple accept=".glb,.gltf,.bin"></div>
       <div class="note">Opens on Ariel with her Skyboard. Load Ariel, Load Emma or Load Anya clears the stage and brings that Articren in the outfit the game starts them in, standing on her Skyboard, with the strand hair solver. Load all spaces every Articren side by side, each on her Skyboard.</div>
       <div id="selbox" hidden><label>Selected character (tap one in the viewport)</label><div id="selpills" class="pills" role="group" aria-label="Selected character"></div></div>
       <div class="row"><button id="indicatortoggle" class="alt" type="button" aria-pressed="true" title="Show or hide the selection ring, pointer line and overhead diamond">Selection indicators: on</button></div>
@@ -88,7 +90,9 @@ input[type=range]{width:100%;accent-color:var(--accent)}
       </div>
     </div>
     <div class="grp">
-      <div class="row" style="align-items:flex-end"><div style="flex:1 1 auto"><label for="clip">Animation</label><select id="clip"><option>(loading)</option></select></div><label class="tgl" id="applybothlbl" title="Apply animation, Skyboard and colour choices to every loaded character"><input type="checkbox" id="applyboth">Apply to all</label></div>
+      <div class="row" style="align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px"><label style="margin:0">Animation</label><label class="tgl" id="applybothlbl" style="width:auto;flex:0 0 auto;padding:5px 8px;font-size:12px" title="Apply animation, Skyboard and colour choices to every loaded character"><input type="checkbox" id="applyboth">Apply to all</label></div>
+      <select id="clip" hidden><option>(loading)</option></select>
+      <div id="clipgrid" class="clipgrid" role="group" aria-label="Animations"></div>
       <div class="note" id="animtarget">Animation controls the selected character.</div>
       <div class="note" id="clipnote"></div>
       <div class="row"><button id="play" class="alt">Pause</button><button id="rest" class="alt">Restart</button></div>
@@ -115,9 +119,6 @@ input[type=range]{width:100%;accent-color:var(--accent)}
       <div><label for="grav">Gravity <span id="gravv">6</span></label><input id="grav" type="range" min="0" max="14" step="0.5" value="6"></div>
       <div><label for="fly">Fly speed (simulated) <span id="flyv">0</span></label><input id="fly" type="range" min="0" max="40" step="1" value="0"></div>
       <div id="hairstats" class="note"></div>
-    </div>
-    <div class="grp">
-      <div><label for="f-all">Or test your own files (character or animation .glb, strand .bin)</label><input id="f-all" type="file" multiple accept=".glb,.gltf,.bin"></div>
     </div>
   </div>
 </div>
@@ -489,15 +490,31 @@ function dismount(){ unmount(); if(board) board.visible=false; $('boardtoggle').
 
 /* ---------- animations: the game's 11 states + every clip in the file ---------- */
 function fillClips(){
-  const sel=$('clip'); sel.innerHTML='';
+  const sel=$('clip'), grid=$('clipgrid'); sel.innerHTML=''; if(grid) grid.innerHTML='';
   const g1=document.createElement('optgroup'); g1.label='Game states ('+Object.keys(CHAR.actions).filter(k=>CHAR.actions[k]).length+', as the game plays them)';
+  const pickClip=(val)=>{ sel.value=val; if(sel.onchange) sel.onchange({target:sel}); syncClipUI(); };
+  const addBtn=(val,label,title)=>{
+    if(!grid) return;
+    const b=document.createElement('button'); b.type='button'; b.dataset.val=val; b.textContent=label; if(title) b.title=title;
+    b.onclick=()=>pickClip(val); grid.appendChild(b);
+  };
   Object.keys(CHAR.actions).forEach(k=>{ if(!CHAR.actions[k]) return; const c=CHAR.actions[k].getClip(); const o=document.createElement('option'); o.value='g:'+k;
-    o.textContent=k+(k==='skyboard'?' (ride stance, on the board)':'')+'  ['+c.name+', '+c.duration.toFixed(2)+'s]'; g1.appendChild(o); });
+    o.textContent=k+(k==='skyboard'?' (ride stance, on the board)':'')+'  ['+c.name+', '+c.duration.toFixed(2)+'s]'; g1.appendChild(o);
+    const nice=k.charAt(0).toUpperCase()+k.slice(1).replace(/([A-Z])/g,' $1');
+    addBtn('g:'+k, nice, c.name+' ('+c.duration.toFixed(2)+'s)');
+  });
   const g2=document.createElement('optgroup'); g2.label='All clips in the animation file ('+rawClips.length+', raw)';
-  rawClips.forEach((c,i)=>{ const o=document.createElement('option'); o.value='r:'+i; o.textContent=c.name+'  ('+c.duration.toFixed(1)+'s)'; g2.appendChild(o); });
+  if(rawClips.length && grid){
+    const sub=document.createElement('div'); sub.className='clipsub'; sub.style.gridColumn='1 / -1'; sub.textContent='All clips ('+rawClips.length+')';
+    grid.appendChild(sub);
+  }
+  rawClips.forEach((c,i)=>{ const o=document.createElement('option'); o.value='r:'+i; o.textContent=c.name+'  ('+c.duration.toFixed(1)+'s)'; g2.appendChild(o);
+    const short=c.name.replace(/_/g,' ');
+    addBtn('r:'+i, short, c.name+' ('+c.duration.toFixed(1)+'s)');
+  });
   sel.appendChild(g1); if(rawClips.length) sel.appendChild(g2);
   const mapped=Object.values(K.CHAR_CLIP_NAMES);
-  $('clipnote').textContent='The animation file has '+rawClips.length+' clips. The game maps '+mapped.length+' of them to states, adds idle (Walking held at frame 0) and plays skyboard as Step_Right_for_Exercise cropped to 1.25-1.5 s, ping-pong at '+K.SKYBOARD_ANIM_SPEED+'x. The other '+Math.max(0,rawClips.length-mapped.length)+' clips are never played in the game.';
+  $('clipnote').textContent='The animation file has '+rawClips.length+' clips. Tap any animation above to play it.';
 }
 function stopAll(){ CHAR.mixer.stopAllAction(); if(rawAction){ rawAction.stop(); rawAction=null; } }
 function playGame(k){
@@ -514,7 +531,7 @@ function playRaw(i){
   rawAction=CHAR.mixer.clipAction(c); rawAction.reset().play(); rawAction.paused=!playing; $('scrub').max=c.duration;
 }
 function curAction(){ return mode==='raw'?rawAction:(CHAR&&CHAR.actions[CHAR.state])||null; }
-function syncClipUI(){ const a=curAction(); if(a) $('scrub').max=a.getClip().duration; }
+function syncClipUI(){ const a=curAction(); if(a) $('scrub').max=a.getClip().duration; const cur=$('clip').value; document.querySelectorAll('#clipgrid button').forEach(b=>b.classList.toggle('on',b.dataset.val===cur)); }
 
 /* ---------- load ---------- */
 async function loadAll(src){
@@ -868,13 +885,18 @@ async function loadBoth(){
   $('hint').textContent='One finger orbits. Two fingers: pinch to dolly, drag to pan. Right-drag pans on desktop.';
   sandboxAfterLoad();
 }
+let _sceneGen=0;
 function clearAll(){
+  _sceneGen++;
   sandboxBeforeLoad();
   if(cast.length) clearCastOnly();
   clearCharacterScene();
   rawClips=[];
-  status('Scene cleared.');
-  $('hint').textContent='Load Ariel, Emma, Anya, or all.';
+  if($('clip')) $('clip').innerHTML='';
+  if($('clipgrid')) $('clipgrid').innerHTML='';
+  if($('clipnote')) $('clipnote').textContent='';
+  status('Scene cleared. Choose Ariel, Emma, Anya, Load all, or upload your own files above.');
+  $('hint').textContent='Scene cleared — choose an Articren or upload files to load.';
   sandboxAfterLoad();
 }
 
