@@ -11,6 +11,7 @@ body{background:var(--bg);color:var(--fg);font:15px/1.45 "IBM Plex Sans",system-
 .app{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:12px;height:100%;min-height:0}
 @media(max-width:760px){.app{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}}
 #stage{position:relative;background:var(--stage);border:1px solid var(--line);border-radius:6px;min-height:280px;overflow:hidden}
+#stage.bg-transparent{background-color:#2a3138;background-image:linear-gradient(45deg,#3a434c 25%,transparent 25%),linear-gradient(-45deg,#3a434c 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#3a434c 75%),linear-gradient(-45deg,transparent 75%,#3a434c 75%);background-size:20px 20px;background-position:0 0,0 10px,10px -10px,-10px 0}
 #stage canvas{display:block;width:100%;height:100%}
 #bgmedia{position:absolute;inset:0;overflow:hidden;pointer-events:none}
 #bgmedia>*{position:absolute;left:50%;top:50%;width:100%;height:100%;object-fit:cover;transform-origin:50% 50%}
@@ -56,7 +57,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
     <div id="build">Resolving the live game build ...</div>
     <div id="status">Starting ...</div>
     <div class="grp" style="border-top:0;padding-top:0">
-      <div class="row"><button id="loadgame" type="button" style="padding:11px 6px;font-size:14px;white-space:nowrap">Load Ariel</button><button id="loademma" type="button" style="padding:11px 4px;font-size:13px;white-space:nowrap">Load Emma</button><button id="loadanya" type="button" style="padding:11px 4px;font-size:13px;white-space:nowrap">Load Anya</button></div>
+      <div class="row" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px"><button id="loadgame" type="button" style="padding:10px 6px;font-size:13px;white-space:nowrap">Load Ariel</button><button id="loademma" type="button" style="padding:10px 6px;font-size:13px;white-space:nowrap">Load Emma</button><button id="loadanya" type="button" style="padding:10px 6px;font-size:13px;white-space:nowrap">Load Anya</button><button id="loadcoral" type="button" style="padding:10px 6px;font-size:13px;white-space:nowrap" title="Load Coral (Blue Panther from dartsolarpunk/coral)">Load Coral</button></div>
       <div class="row"><button id="loadboth" type="button" style="padding:11px 9px;font-size:15px">Load all</button><button id="clearscene" class="alt" type="button" style="padding:11px 9px;font-size:15px">Clear scene</button></div>
       <div style="margin-top:2px"><label for="f-all">Or test your own files (character or animation .glb, strand .bin)</label><input id="f-all" type="file" multiple accept=".glb,.gltf,.bin"></div>
       <div class="note">Opens on Ariel with her Skyboard. Load Ariel, Load Emma or Load Anya clears the stage and brings that Articren in the outfit the game starts them in, standing on her Skyboard, with the strand hair solver. Load all spaces every Articren side by side, each on her Skyboard.</div>
@@ -77,8 +78,9 @@ input[type=range]{width:100%;accent-color:var(--accent)}
     </div>
     <div class="grp">
       <label>Scene</label>
-      <div class="row"><select id="bgmode" aria-label="Background"><option value="default">Studio view</option><option value="media">Image or video</option></select><button id="gridtoggle" class="alt" type="button">Grid: on</button></div>
-      <div class="row"><button id="resetview" class="alt" type="button">Reset view</button></div>
+      <div class="row"><select id="bgmode" aria-label="Background"><option value="default">Studio view</option><option value="dark">Dark studio</option><option value="light">Light studio</option><option value="slate">Midnight blue</option><option value="sunset">Warm dusk</option><option value="transparent">Transparent (PNG)</option><option value="media">Image or video</option></select><button id="gridtoggle" class="alt" type="button">Grid: on</button></div>
+      <div class="row"><button id="resetview" class="alt" type="button">Reset view</button><button id="skeltoggle" class="alt" type="button" aria-pressed="false">Skeleton: off</button></div>
+      <div class="row"><button id="shotbtn" type="button">Screenshot (PNG)</button></div>
       <div id="bgctl" hidden style="display:flex;flex-direction:column;gap:8px">
         <div><label for="f-bg">Background image or video</label><input id="f-bg" type="file" accept="image/*,video/*,.mp4,.m4v,.mov,.qt,.webm,.mkv,.3gp,.heic,.heif"></div>
         <div><label for="bgx">Move left / right <span id="bgxv">0%</span></label><input id="bgx" type="range" min="-100" max="100" step="1" value="0"></div>
@@ -445,7 +447,7 @@ function resetRestPose(C){
 }
 function enforceUnmountedScale(C){
   if(!C||!C.root||C.mounted) return;
-  const sc=TARGET_STAND_HEIGHT/(C.rawHeight||TARGET_STAND_HEIGHT);
+  const sc=C._coral?1:(TARGET_STAND_HEIGHT/(C.rawHeight||TARGET_STAND_HEIGHT));
   const rs=C.root.scale;
   if(Math.abs(rs.x-sc)>1e-4||Math.abs(rs.y-sc)>1e-4||Math.abs(rs.z-sc)>1e-4||rs.z<0){
     rs.setScalar(sc);
@@ -505,10 +507,12 @@ function frameCam(){
   if(!CHAR||!CHAR.root){ ctl.update(); return; }
   scene.updateMatrixWorld(true);
   const bb=new THREE.Box3().setFromObject(CHAR.root), c=bb.getCenter(new THREE.Vector3()), hgt=Math.max(bb.max.y-bb.min.y,0.05);
+  const span=CHAR._coral ? Math.max(hgt, (bb.max.x-bb.min.x)*0.75, (bb.max.z-bb.min.z)*0.68) : hgt;
   ctl.target.copy(c);
   const asp=Math.max(cam.aspect||1, 0.18);
   const pull=asp<1 ? Math.min(2.4, 1/Math.sqrt(asp)) : 1;
-  cam.position.set(c.x+hgt*0.9*pull, c.y+hgt*0.25, c.z+hgt*2.3*pull);
+  if(CHAR._coral) cam.position.set(c.x+span*1.52*pull, c.y+span*0.48, c.z+span*1.58*pull);
+  else cam.position.set(c.x+hgt*0.9*pull, c.y+hgt*0.25, c.z+hgt*2.3*pull);
   ctl.update();
 }
 document.getElementById('resetview').onclick=()=>{ frameCam(); };
@@ -572,6 +576,7 @@ async function loadAll(src){
   $('hint').textContent='Loading Ariel ...';
   if(typeof clearCastOnly==='function'&&cast.length) clearCastOnly();
   wantBoard=true;   // Ariel always arrives on her Skyboard
+  if(CHAR&&CHAR._coral){ try{CHAR._coral.dispose();}catch(e){} }
   if(CHAR&&CHAR._hair){ try{CHAR._hair.dispose();}catch(e){} }
   if(CHAR&&CHAR.root&&CHAR.root.parent) CHAR.root.parent.remove(CHAR.root);
   dropBoard(); hair=null; rawClips=[]; rawAction=null;
@@ -927,13 +932,119 @@ function clearAll(){
   if($('clip')) $('clip').innerHTML='';
   if($('clipgrid')) $('clipgrid').innerHTML='';
   if($('clipnote')) $('clipnote').textContent='';
-  status('Scene cleared. Choose Ariel, Emma, Anya, Load all, or upload your own files above.');
+  syncSkeletonHelper();
+  status('Scene cleared. Choose Ariel, Emma, Anya, Coral, Load all, or upload your own files above.');
   $('hint').textContent='Scene cleared — choose an Articren or upload files to load.';
   sandboxAfterLoad();
 }
 
 /* ---------- UI ---------- */
 $('loadgame').onclick=()=>{ wantBoard=true; loadAll().catch(e=>status('Load failed: '+(e.message||e))); };
+
+/* ---------- Coral (Blue Panther from https://github.com/dartsolarpunk/coral) ---------- */
+let coralMod=null;
+let skelHelper=null, showSkel=false;
+function syncSkeletonHelper(){
+  if(skelHelper){ if(skelHelper.parent) skelHelper.parent.remove(skelHelper); try{skelHelper.geometry&&skelHelper.geometry.dispose();skelHelper.material&&skelHelper.material.dispose();}catch(e){} skelHelper=null; }
+  if(!showSkel||!CHAR||!CHAR.root) return;
+  let target=null;
+  if(CHAR._coral&&CHAR._coral.bones&&CHAR._coral.bones.root) target=CHAR._coral.bones.root;
+  else {
+    CHAR.root.traverse(o=>{ if(!target&&o.isSkinnedMesh&&o.skeleton&&o.skeleton.bones&&o.skeleton.bones.length) target=o.skeleton.bones[0]; });
+    if(!target) target=CHAR.root;
+  }
+  try{
+    skelHelper=new THREE.SkeletonHelper(target);
+    skelHelper.name='rig-skeleton-helper';
+    skelHelper.raycast=()=>{};
+    skelHelper.frustumCulled=false;
+    scene.add(skelHelper);
+  }catch(e){ console.warn('SkeletonHelper skipped:', e); }
+}
+function toggleSkeleton(force){
+  showSkel=(typeof force==='boolean')?force:!showSkel;
+  const btn=$('skeltoggle');
+  if(btn){ btn.textContent='Skeleton: '+(showSkel?'on':'off'); btn.setAttribute('aria-pressed',showSkel?'true':'false'); }
+  syncSkeletonHelper();
+}
+function fillCoralClips(rig){
+  const sel=$('clip'), grid=$('clipgrid'); sel.innerHTML=''; if(grid) grid.innerHTML='';
+  const g1=document.createElement('optgroup'); g1.label='Coral animation cycles ('+rig.cycles.length+', from dartsolarpunk/coral)';
+  const pickClip=(val)=>{ sel.value=val; if(sel.onchange) sel.onchange({target:sel}); syncClipUI(); };
+  rig.cycles.forEach(c=>{
+    const val='c:'+c.id;
+    const o=document.createElement('option'); o.value=val; o.textContent=c.label+'  ['+c.duration.toFixed(1)+'s]'; g1.appendChild(o);
+    if(grid){
+      const b=document.createElement('button'); b.type='button'; b.dataset.val=val; b.textContent=c.label; b.title=c.desc;
+      b.onclick=()=>pickClip(val); grid.appendChild(b);
+    }
+  });
+  sel.appendChild(g1);
+  sel.value='c:'+rig.cycleId;
+  $('scrub').max=rig.cycleDuration;
+  $('clipnote').textContent='Coral procedural rig ('+rig.boneCount+' bones, dartsolarpunk/coral). Tap any animation cycle above to preview.';
+  syncClipUI();
+}
+function playCoral(id){
+  if(!CHAR||!CHAR._coral) return;
+  mode='coral'; gameKey=id;
+  CHAR._coral.setCycle(id);
+  CHAR.state=id;
+  $('clip').value='c:'+id;
+  $('scrub').max=CHAR._coral.cycleDuration;
+  $('scrub').value=0;
+  syncClipUI();
+}
+async function loadCoral(){
+  const myGen=++_sceneGen;
+  sandboxBeforeLoad();
+  if(cast.length) clearCastOnly();
+  clearCharacterScene();
+  $('emmapresets').hidden=true;
+  status('Loading Coral (109-bone Blue Panther from dartsolarpunk/coral) ...');
+  $('hint').textContent='Loading Coral ...';
+  try{
+    if(!coralMod) coralMod=await import('./engine/coral/coral-rig.js');
+    if(myGen!==_sceneGen) return false;
+    const rig=await coralMod.loadCoralRig({renderer,cam});
+    if(myGen!==_sceneGen){ rig.dispose(); return false; }
+    scene.add(rig.root);
+    CHAR={
+      root:rig.root,
+      loaded:true,
+      mounted:false,
+      mixer:rig.mixer,
+      actions:{},
+      state:'idle',
+      _coral:rig,
+      _unmountedScale:1,
+      rawHeight:rig.shoulderHeight,
+    };
+    window.CHAR=CHAR;
+    soloId='coral';
+    wantBoard=false;
+    mode='coral';
+    gameKey='idle';
+    rawClips=[];
+    $('boardtoggle').textContent='Board: off';
+    $('hairtoggle').textContent='Strands: off';
+    $('hairstats').textContent='Coral uses procedural short-fur normal mapping & PBR sheen (dartsolarpunk/coral).';
+    fillCoralClips(rig);
+    fitShadows();
+    frameCam();
+    syncSkeletonHelper();
+    status('Coral loaded ('+rig.boneCount+' bones, '+rig.cycles.length+' animation cycles, dartsolarpunk/coral).');
+    $('hint').textContent=HINT_DEFAULT;
+    sandboxAfterLoad();
+    return true;
+  }catch(e){
+    console.error('loadCoral',e);
+    status('Coral load failed: '+(e.message||e));
+    return false;
+  }
+}
+
+$('loadcoral').onclick=()=>loadCoral().catch(e=>status('Coral load failed: '+(e.message||e)));
 $('loadboth').onclick=()=>loadBoth().catch(e=>status('Load failed: '+(e.message||e)));
 $('clearscene').onclick=()=>clearAll();
 /* ---------- per-character Skyboard state ----------
@@ -992,6 +1103,7 @@ $('bsel').value=STATE.boardConfig.template||'B';
 $('bsel').onchange=async e=>{ const t=e.target.value; await cvApplyToTargets(async p=>{ STATE.boardConfig.template=t; try{ K.preloadSkyboardTemplates(); }catch(_){} await rebuildSlotBoard(p); }); };
 $('boardtoggle').onclick=async()=>{
   const sel=cvSelectedSlot(); if(!sel) return;
+  if(sel.CHAR&&sel.CHAR._coral){ status('Coral does not ride a Skyboard.'); return; }
   const turnOn=!sel.CHAR.mounted;
   await cvApplyToTargets(async p=>{
     const C=p.CHAR; C._cvWantBoard=turnOn; wantBoard=turnOn;
@@ -1029,7 +1141,43 @@ function bgApply(){
   if(bg.el) bg.el.style.transform='translate(-50%,-50%) translate('+bg.x+'%,'+bg.y+'%) rotate('+bg.r+'deg) scale('+bg.s+')';
   if(bg.el) bg.el.hidden=$('bgmode').value!=='media';
 }
-$('bgmode').onchange=e=>{ $('bgctl').hidden=e.target.value!=='media'; if(bg.el&&bg.el.tagName==='VIDEO'){ if(e.target.value==='media') bg.el.play().catch(()=>{}); else bg.el.pause(); } bgApply(); };
+const BG_PRESETS={default:'',dark:'#0d1218',light:'#e8edf2',slate:'#102033',sunset:'#2b1e2c',transparent:'',media:''};
+function setBackground(modeVal){
+  const sel=$('bgmode'); if(sel&&sel.value!==modeVal) sel.value=modeVal;
+  const v=sel?sel.value:modeVal;
+  $('bgctl').hidden=v!=='media';
+  stage.classList.toggle('bg-transparent',v==='transparent');
+  stage.style.backgroundColor=(v==='default'||v==='transparent'||v==='media')?'':(BG_PRESETS[v]||'');
+  if(bg.el&&bg.el.tagName==='VIDEO'){ if(v==='media') bg.el.play().catch(()=>{}); else bg.el.pause(); }
+  bgApply();
+}
+$('bgmode').onchange=e=>setBackground(e.target.value);
+$('skeltoggle').onclick=()=>toggleSkeleton();
+function captureScreenshot(download=true){
+  renderer.render(scene,cam);
+  const src=renderer.domElement, w=src.width||stage.clientWidth, h=src.height||stage.clientHeight;
+  const out=document.createElement('canvas'); out.width=w; out.height=h;
+  const c2=out.getContext('2d');
+  const m=$('bgmode').value;
+  if(m!=='transparent'){
+    c2.fillStyle=getComputedStyle(stage).backgroundColor||'#1b2228';
+    c2.fillRect(0,0,w,h);
+    if(m==='media'&&bg.el&&!bg.el.hidden){
+      try{ c2.drawImage(bg.el,0,0,w,h); }catch(_){}
+    }
+  }
+  c2.drawImage(src,0,0,w,h);
+  const dataUrl=out.toDataURL('image/png');
+  if(download){
+    const a=document.createElement('a');
+    a.href=dataUrl;
+    a.download='tessera-rig-'+(soloId||'scene')+'-'+Date.now()+'.png';
+    document.body.appendChild(a); a.click(); a.remove();
+    status('Saved PNG screenshot ('+w+'x'+h+').');
+  }
+  return dataUrl;
+}
+$('shotbtn').onclick=()=>captureScreenshot(true);
 $('f-bg').onchange=e=>{ const f=e.target.files[0]; if(!f) return;
   if(bg.url) URL.revokeObjectURL(bg.url); if(bg.el) bg.el.remove();
   bg.url=URL.createObjectURL(f); const vid=/^video\//.test(f.type)||/\.(mp4|m4v|mov|qt|webm|mkv|3gp|ogv)$/i.test(f.name);
@@ -1139,6 +1287,7 @@ function sbAnchorPos(slot,out){
 const _sbF1=new THREE.Vector3(), _sbF2=new THREE.Vector3(), _sbFB=new THREE.Box3();
 function sbFeetCentre(C,out){
   const root=C&&C.root; if(!root) return null;
+  if(C._coral){ root.getWorldPosition(out); return out; }
   root.updateWorldMatrix(true,true);
   let lf=null, rf=null, hips=null;
   root.traverse(b=>{ if(!b.isBone) return; const n=b.name;
@@ -1205,7 +1354,7 @@ function sandboxBeforeLoad(){
   if(SB.npc) sbNpcOff(true);
   stem.visible=false;
 }
-function sandboxAfterLoad(){
+function sandboxAfterLoad(){ syncSkeletonHelper();
   const L=sbSlots();
   if(!L.length){ SB.sel=null; }
   else if(L.length===1) SB.sel=L[0].id;
@@ -1302,7 +1451,8 @@ $('clip').onchange=e=>{
   if(SB.npc) return;
   const v=e.target.value, T=sbAnimTargets();
   for(const s of T){
-    if(v.startsWith('g:')){ if(s.CHAR===CHAR&&!s.cast&&T.length===1){ playGame(v.slice(2)); s.CHAR._sbMode='game'; } else sbPlayGameOn(s,v.slice(2)); }
+    if(v.startsWith('c:')){ if(s.CHAR&&s.CHAR._coral){ playCoral(v.slice(2)); } }
+    else if(v.startsWith('g:')){ if(s.CHAR===CHAR&&!s.cast&&T.length===1){ playGame(v.slice(2)); s.CHAR._sbMode='game'; } else sbPlayGameOn(s,v.slice(2)); }
     else { const c=rawClips[+v.slice(2)]; if(!c) continue;
       if(s.CHAR===CHAR&&T.length===1&&!SB.applyBoth){ playRaw(+v.slice(2)); CHAR._sbMode='raw'; CHAR._sbRaw=true; }
       else sbPlayRawOn(s,c.name,false); }
@@ -1324,12 +1474,14 @@ $('play').onclick=()=>{ playing=!playing; $('play').textContent=playing?'Pause':
 $('rest').onclick=()=>{
   if(SB.npc) return;
   sbAnimTargets().forEach(s=>{ const C=s.CHAR; if(!C||!C.mixer) return;
+    if(C._coral){ C._coral.mixer.resetCycle(); return; }
     if(C===CHAR){ const a=curAction(); if(a){ a.reset().play(); } }
     else { const acts=C.mixer._actions||[]; acts.forEach(a=>{ if(a.isRunning&&a.isRunning()) a.reset().play(); }); if(s.rawAction) s.rawAction.reset().play(); }
   });
 };
 $('scrub').oninput=e=>{ if(SB.npc) return; const t=+e.target.value;
   sbAnimTargets().forEach(s=>{ const C=s.CHAR; if(!C||!C.mixer) return;
+    if(C._coral){ C._coral.mixer.setTime(t); $('timev').textContent=t.toFixed(2)+' s'; return; }
     if(C===CHAR){ const a=curAction(); if(a){ a.time=t; C.mixer.update(0); } }
     else { (C.mixer._actions||[]).forEach(a=>{ if(a.getEffectiveWeight()>0.5) a.time=Math.min(t,a.getClip().duration); }); C.mixer.update(0); } });
 };
@@ -1555,7 +1707,8 @@ function tick(){
     try{ if(C.mounted&&KK) KK.applySkyboardHeadOverride(); }catch(e){}
     if(!primaryDone && C===CHAR){
       primaryDone=true;
-      const a=curAction(); if(a){ $('timev').textContent=a.time.toFixed(2)+' s'; if(playing) $('scrub').value=a.time; }
+      if(C._coral){ const ct=C._coral.cycleTime; $('timev').textContent=ct.toFixed(2)+' s'; if(playing) $('scrub').value=ct; }
+      else { const a=curAction(); if(a){ $('timev').textContent=a.time.toFixed(2)+' s'; if(playing) $('scrub').value=a.time; } }
       const fs=+$('fly').value, mv=C.mounted?slot.board:C.root;
       if(mv&&fs){ const z0=mv.position.z; flyZ+=fs*dt*(C.mounted?1:0.3); const z1=((flyZ%40)-20); mv.position.z=z1; const dz=z1-z0; cam.position.z+=dz; ctl.target.z+=dz; }
     }
@@ -1568,8 +1721,8 @@ function tick(){
   if(hair&&(simT-statT)>0.5){ statT=simT; const s=hair.stats; $('hairstats').textContent=(s.drawn||s.strands)+' strands drawn, '+s.guides+' simulated, '+(s.ms||0).toFixed(1)+' ms/frame'+(s.contacts!=null?', '+s.contacts+' contacts':''); }
   requestAnimationFrame(tick);
 }
-window.__viewer={get CHAR(){return CHAR;},get board(){return board;},get hair(){return hair;},K:()=>K,STATE,GFX,THREE,scene,cam,ctl,renderer,frameCam,playGame,playRaw,loadEmma,playPreset,clearCharacterScene,get rawClips(){return rawClips;}};
+window.__viewer={get CHAR(){return CHAR;},get board(){return board;},get hair(){return hair;},K:()=>K,STATE,GFX,THREE,scene,cam,ctl,renderer,frameCam,playGame,playRaw,playCoral,loadCoral,loadEmma,loadAnya,loadAll,playPreset,clearCharacterScene,toggleSkeleton,setBackground,captureScreenshot,get rawClips(){return rawClips;}};
 requestAnimationFrame(tick);
-if(qs.get('character')==='emma') loadEmma(); else if(qs.get('character')==='anya') loadAnya(); else loadAll().catch(e=>{ console.error(e); status('Could not load the game files: '+(e.message||e)+'\nPick the files from your device below instead.'); });
+if(qs.get('character')==='coral') loadCoral(); else if(qs.get('character')==='emma') loadEmma(); else if(qs.get('character')==='anya') loadAnya(); else loadAll().catch(e=>{ console.error(e); status('Could not load the game files: '+(e.message||e)+'\nPick the files from your device below instead.'); });
 </script>
 </body></html>
